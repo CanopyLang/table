@@ -1,0 +1,190 @@
+module Table.Sort exposing
+    ( SortState
+    , initialSort
+    , initialSortBy
+    , sortDirection
+    , isSorted
+    , sortedColumns
+    , applySort
+    , toggleSort
+    )
+
+
+{-| Sorting state and logic for data tables.
+
+Supports multi-column sorting where rows are sorted by the primary
+sort column first, then by secondary columns for tie-breaking.
+A maximum of 3 simultaneous sort columns is enforced.
+
+# State
+@docs SortState, initialSort, initialSortBy
+
+# Queries
+@docs sortDirection, isSorted, sortedColumns
+
+# Operations
+@docs applySort, toggleSort
+-}
+
+
+import List
+import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+
+
+{-| The sorting state: which columns are sorted and in which direction.
+Supports multi-column sorting (sort by name, then by date).
+Columns appear in priority order: the first entry is the primary sort.
+-}
+type alias SortState =
+    { columns : List ( ColumnId, SortDirection )
+    }
+
+
+{-| Initial sort state with no sorting applied. -}
+initialSort : SortState
+initialSort =
+    { columns = [] }
+
+
+{-| Initial sort state with a default sort column and direction. -}
+initialSortBy : ColumnId -> SortDirection -> SortState
+initialSortBy colId dir =
+    { columns = [ ( colId, dir ) ] }
+
+
+{-| Get the current sort direction for a specific column.
+Returns Unsorted if the column is not in the sort state.
+-}
+sortDirection : ColumnId -> SortState -> SortDirection
+sortDirection targetId state =
+    findDirection targetId state.columns
+
+
+findDirection : ColumnId -> List ( ColumnId, SortDirection ) -> SortDirection
+findDirection targetId cols =
+    case cols of
+        [] ->
+            Unsorted
+
+        ( colId, dir ) :: rest ->
+            if columnIdEq colId targetId then
+                dir
+            else
+                findDirection targetId rest
+
+
+{-| Check if any sorting is currently applied. -}
+isSorted : SortState -> Bool
+isSorted state =
+    case state.columns of
+        [] ->
+            False
+
+        _ ->
+            True
+
+
+{-| Get the list of sorted columns in priority order. -}
+sortedColumns : SortState -> List ( ColumnId, SortDirection )
+sortedColumns state =
+    state.columns
+
+
+{-| Toggle the sort direction for a column.
+Cycling: Unsorted -> Ascending -> Descending -> Unsorted.
+When a column is sorted, it becomes the primary sort column.
+A maximum of 3 sort columns is maintained; the oldest is dropped
+when adding a fourth.
+-}
+toggleSort : ColumnId -> SortState -> SortState
+toggleSort colId state =
+    let
+        currentDir =
+            sortDirection colId state
+
+        withoutCol =
+            List.filter (\( cid, _ ) -> not (columnIdEq cid colId)) state.columns
+    in
+    case currentDir of
+        Unsorted ->
+            { columns = List.take 3 (( colId, Ascending ) :: withoutCol) }
+
+        Ascending ->
+            { columns = ( colId, Descending ) :: withoutCol }
+
+        Descending ->
+            { columns = withoutCol }
+
+
+{-| Apply sorting to a list of rows using the column definitions.
+Returns the sorted list. Each sort column is applied in priority order
+(primary sort first, then secondary for tie-breaking, etc.).
+-}
+applySort : List (AnyColumn row msg) -> SortState -> List row -> List row
+applySort columns state rows =
+    case state.columns of
+        [] ->
+            rows
+
+        sortCols ->
+            List.sortWith (multiColumnCompare columns sortCols) rows
+
+
+multiColumnCompare : List (AnyColumn row msg) -> List ( ColumnId, SortDirection ) -> row -> row -> Order
+multiColumnCompare columns sortCols a b =
+    compareByColumns columns sortCols a b
+
+
+compareByColumns : List (AnyColumn row msg) -> List ( ColumnId, SortDirection ) -> row -> row -> Order
+compareByColumns columns sortCols a b =
+    case sortCols of
+        [] ->
+            EQ
+
+        ( colId, dir ) :: rest ->
+            let
+                result =
+                    compareBySingleColumn columns colId dir a b
+            in
+            case result of
+                EQ ->
+                    compareByColumns columns rest a b
+
+                _ ->
+                    result
+
+
+compareBySingleColumn : List (AnyColumn row msg) -> ColumnId -> SortDirection -> row -> row -> Order
+compareBySingleColumn columns colId dir a b =
+    case findSortFn colId columns of
+        Nothing ->
+            EQ
+
+        Just sortFn ->
+            case dir of
+                Ascending ->
+                    sortFn a b
+
+                Descending ->
+                    sortFn b a
+
+                Unsorted ->
+                    EQ
+
+
+findSortFn : ColumnId -> List (AnyColumn row msg) -> Maybe (row -> row -> Order)
+findSortFn targetId columns =
+    case columns of
+        [] ->
+            Nothing
+
+        (AnyColumn col) :: rest ->
+            if columnIdEq col.id targetId then
+                col.sortFn
+            else
+                findSortFn targetId rest
+
+
+columnIdEq : ColumnId -> ColumnId -> Bool
+columnIdEq (ColumnId a) (ColumnId b) =
+    a == b

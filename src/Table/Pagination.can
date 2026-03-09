@@ -1,0 +1,254 @@
+module Table.Pagination exposing
+    ( PaginationState
+    , PaginationInfo
+    , PageSizeOption
+    , initialPagination
+    , paginationInfo
+    , applyPagination
+    , pageNumbers
+    , defaultPageSizeOptions
+    , goToPage
+    , setPageSize
+    , nextPage
+    , previousPage
+    , firstPage
+    , lastPage
+    )
+
+
+{-| Pagination state and logic for data tables.
+
+Provides page calculation, page navigation, and page number generation
+with ellipsis markers for large page counts.
+
+# Types
+@docs PaginationState, PaginationInfo, PageSizeOption
+
+# State
+@docs initialPagination, goToPage, setPageSize, nextPage, previousPage, firstPage, lastPage
+
+# Queries
+@docs paginationInfo, applyPagination, pageNumbers, defaultPageSizeOptions
+-}
+
+
+import List
+
+
+{-| The pagination state stored in the user's Model. -}
+type alias PaginationState =
+    { currentPage : Int
+    , pageSize : Int
+    }
+
+
+{-| Computed pagination information derived from state and total row count. -}
+type alias PaginationInfo =
+    { currentPage : Int
+    , pageSize : Int
+    , totalRows : Int
+    , totalPages : Int
+    , startRow : Int
+    , endRow : Int
+    , hasPreviousPage : Bool
+    , hasNextPage : Bool
+    }
+
+
+{-| A page size option for the page size selector. -}
+type alias PageSizeOption =
+    { size : Int
+    , label : String
+    }
+
+
+{-| Initial pagination state with the given page size. -}
+initialPagination : Int -> PaginationState
+initialPagination size =
+    { currentPage = 1
+    , pageSize = max 1 size
+    }
+
+
+{-| Compute pagination info from the current state and total row count.
+Automatically clamps the current page to valid bounds.
+-}
+paginationInfo : PaginationState -> Int -> PaginationInfo
+paginationInfo state totalRows =
+    let
+        pageSize =
+            max 1 state.pageSize
+
+        totalPages =
+            max 1 (ceiling (toFloat totalRows / toFloat pageSize))
+
+        currentPage =
+            clampPage state.currentPage totalPages
+
+        startRow =
+            if totalRows == 0 then
+                0
+            else
+                (currentPage - 1) * pageSize + 1
+
+        endRow =
+            min (currentPage * pageSize) totalRows
+    in
+    { currentPage = currentPage
+    , pageSize = pageSize
+    , totalRows = totalRows
+    , totalPages = totalPages
+    , startRow = startRow
+    , endRow = endRow
+    , hasPreviousPage = currentPage > 1
+    , hasNextPage = currentPage < totalPages
+    }
+
+
+{-| Apply pagination to a list of rows, extracting the current page.
+Returns the subset of rows for the current page.
+-}
+applyPagination : PaginationState -> List row -> List row
+applyPagination state rows =
+    let
+        pageSize =
+            max 1 state.pageSize
+
+        totalPages =
+            max 1 (ceiling (toFloat (List.length rows) / toFloat pageSize))
+
+        currentPage =
+            clampPage state.currentPage totalPages
+
+        offset =
+            (currentPage - 1) * pageSize
+    in
+    List.take pageSize (List.drop offset rows)
+
+
+{-| Generate a list of page numbers for rendering page controls.
+Uses a sliding window around the current page with ellipsis markers.
+A value of 0 represents an ellipsis.
+
+    pageNumbers 5 20
+    -- returns [1, 2, 0, 4, 5, 6, 0, 19, 20]
+-}
+pageNumbers : Int -> Int -> List Int
+pageNumbers current total =
+    if total <= 7 then
+        List.range 1 total
+    else
+        let
+            clamped =
+                clampPage current total
+
+            windowStart =
+                max 2 (clamped - 1)
+
+            windowEnd =
+                min (total - 1) (clamped + 1)
+
+            startPages =
+                [ 1 ]
+
+            startEllipsis =
+                if windowStart > 2 then
+                    [ 0 ]
+                else
+                    []
+
+            windowPages =
+                List.range windowStart windowEnd
+
+            endEllipsis =
+                if windowEnd < total - 1 then
+                    [ 0 ]
+                else
+                    []
+
+            endPages =
+                [ total ]
+        in
+        startPages ++ startEllipsis ++ windowPages ++ endEllipsis ++ endPages
+
+
+{-| Default page size options: 10, 25, 50, 100. -}
+defaultPageSizeOptions : List PageSizeOption
+defaultPageSizeOptions =
+    [ { size = 10, label = "10" }
+    , { size = 25, label = "25" }
+    , { size = 50, label = "50" }
+    , { size = 100, label = "100" }
+    ]
+
+
+{-| Navigate to a specific page. Clamped to valid bounds on use. -}
+goToPage : Int -> PaginationState -> PaginationState
+goToPage page state =
+    let
+        s = state
+    in
+    { s | currentPage = max 1 page }
+
+
+{-| Change the page size and reset to page 1. -}
+setPageSize : Int -> PaginationState -> PaginationState
+setPageSize size _ =
+    { currentPage = 1
+    , pageSize = max 1 size
+    }
+
+
+{-| Navigate to the next page. -}
+nextPage : PaginationState -> PaginationState
+nextPage state =
+    let
+        s = state
+    in
+    { s | currentPage = state.currentPage + 1 }
+
+
+{-| Navigate to the previous page. Clamped to 1. -}
+previousPage : PaginationState -> PaginationState
+previousPage state =
+    let
+        s = state
+    in
+    { s | currentPage = max 1 (state.currentPage - 1) }
+
+
+{-| Navigate to the first page. -}
+firstPage : PaginationState -> PaginationState
+firstPage state =
+    let
+        s = state
+    in
+    { s | currentPage = 1 }
+
+
+{-| Navigate to the last page for a given total row count. -}
+lastPage : Int -> PaginationState -> PaginationState
+lastPage totalRows state =
+    let
+        totalPages =
+            max 1 (ceiling (toFloat totalRows / toFloat (max 1 state.pageSize)))
+
+        s = state
+    in
+    { s | currentPage = totalPages }
+
+
+ceiling : Float -> Int
+ceiling f =
+    let
+        n = truncate f
+    in
+    if toFloat n < f then
+        n + 1
+    else
+        n
+
+
+clampPage : Int -> Int -> Int
+clampPage page totalPages =
+    max 1 (min page totalPages)

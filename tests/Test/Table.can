@@ -1,0 +1,746 @@
+module Test.Table exposing (main, tests)
+
+
+import Basics exposing (..)
+import Dict
+import Expect
+import Html
+import Set
+import String
+import Table
+import Table.Column exposing (AnyColumn(..), ColumnId(..), ColumnWidth(..), Header(..), SortDirection(..))
+import Table.Filter
+import Table.Pagination
+import Table.Selection exposing (SelectionMode(..))
+import Table.Sort
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+type alias Person =
+    { id : String
+    , name : String
+    , age : Int
+    }
+
+
+alice : Person
+alice =
+    { id = "1", name = "Alice", age = 30 }
+
+
+bob : Person
+bob =
+    { id = "2", name = "Bob", age = 25 }
+
+
+charlie : Person
+charlie =
+    { id = "3", name = "Charlie", age = 35 }
+
+
+diana : Person
+diana =
+    { id = "4", name = "Diana", age = 28 }
+
+
+eve : Person
+eve =
+    { id = "5", name = "Eve", age = 32 }
+
+
+people : List Person
+people =
+    [ alice, bob, charlie, diana, eve ]
+
+
+nameCol : AnyColumn Person msg
+nameCol =
+    Table.Column.textColumn { id = "name", header = "Name", accessor = .name }
+        |> Table.Column.sortableWith (\a b -> compare a.name b.name)
+        |> Table.Column.filterableWith
+            { filter = \query row -> String.contains query row.name
+            , placeholder = "Filter name..."
+            }
+
+
+ageCol : AnyColumn Person msg
+ageCol =
+    Table.Column.intColumn { id = "age", header = "Age", accessor = .age }
+        |> Table.Column.sortableWith (\a b -> compare a.age b.age)
+
+
+type Msg
+    = TableMsg Table.Msg
+
+
+testConfig : Table.Config Person Msg
+testConfig =
+    { columns = [ nameCol, ageCol ]
+    , toId = .id
+    , toMsg = TableMsg
+    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
+    , serverSide = False
+    }
+
+
+serverSideConfig : Table.Config Person Msg
+serverSideConfig =
+    { columns = [ nameCol, ageCol ]
+    , toId = .id
+    , toMsg = TableMsg
+    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
+    , serverSide = True
+    }
+
+
+hiddenAgeCol : AnyColumn Person msg
+hiddenAgeCol =
+    Table.Column.intColumn { id = "age", header = "Age", accessor = .age }
+        |> Table.Column.hidden
+
+
+configWithHidden : Table.Config Person Msg
+configWithHidden =
+    { columns = [ nameCol, hiddenAgeCol ]
+    , toId = .id
+    , toMsg = TableMsg
+    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
+    , serverSide = False
+    }
+
+
+tests : Test
+tests =
+    describe "Table"
+        [ initTests
+        , updateTests
+        , processTests
+        , accessorTests
+        , resetTests
+        , ariaTests
+        , serverSideTests
+        , hiddenColumnTests
+        , emptyDataTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "init"
+        [ test "creates state with given page size" <|
+            \() ->
+                let
+                    state = Table.init 10
+                in
+                (Table.paginationState state).pageSize
+                    |> Expect.equal 10
+        , test "starts with no sorting" <|
+            \() ->
+                let
+                    state = Table.init 10
+                in
+                Table.Sort.isSorted (Table.sortState state)
+                    |> Expect.equal False
+        , test "starts with no filters" <|
+            \() ->
+                let
+                    state = Table.init 10
+                in
+                Table.Filter.isFiltered (Table.filterState state)
+                    |> Expect.equal False
+        , test "starts with no selection" <|
+            \() ->
+                let
+                    state = Table.init 10
+                in
+                Table.Selection.isSomeSelected (Table.selectionState state)
+                    |> Expect.equal False
+        , test "starts with no expanded rows" <|
+            \() ->
+                let
+                    state = Table.init 10
+                in
+                Set.isEmpty (Table.expandedRows state)
+                    |> Expect.equal True
+        , test "initWithSort sets initial sort" <|
+            \() ->
+                let
+                    state = Table.initWithSort 10 (ColumnId "name") Ascending
+                in
+                Table.Sort.sortDirection (ColumnId "name") (Table.sortState state)
+                    |> Expect.equal Ascending
+        ]
+
+
+updateTests : Test
+updateTests =
+    describe "update"
+        [ test "SortBy toggles sort" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> Table.sortState
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Ascending
+        , test "SetColumnFilter sets filter and resets page" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.GoToPage 3)
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                in
+                ( Table.Filter.columnFilter (ColumnId "name") (Table.filterState state)
+                , (Table.paginationState state).currentPage
+                )
+                    |> Expect.equal ( "alice", 1 )
+        , test "SetGlobalSearch sets search and resets page" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.GoToPage 3)
+                            |> Table.update (Table.SetGlobalSearch "hello")
+                in
+                ( Table.Filter.globalSearch (Table.filterState state)
+                , (Table.paginationState state).currentPage
+                )
+                    |> Expect.equal ( "hello", 1 )
+        , test "GoToPage sets current page" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.GoToPage 5)
+                    |> Table.paginationState
+                    |> .currentPage
+                    |> Expect.equal 5
+        , test "SetPageSize changes page size and resets page" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.GoToPage 3)
+                            |> Table.update (Table.SetPageSize 25)
+                in
+                ( (Table.paginationState state).pageSize
+                , (Table.paginationState state).currentPage
+                )
+                    |> Expect.equal ( 25, 1 )
+        , test "SelectRow selects a row" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SelectRow "row1")
+                    |> Table.selectionState
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal True
+        , test "DeselectRow deselects a row" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SelectRow "row1")
+                    |> Table.update (Table.DeselectRow "row1")
+                    |> Table.selectionState
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal False
+        , test "DeselectAll clears selection" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SelectRow "row1")
+                    |> Table.update (Table.DeselectAll)
+                    |> Table.selectionState
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal False
+        , test "ToggleRowExpanded expands row" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.ToggleRowExpanded "row1")
+                    |> Table.isExpanded "row1"
+                    |> Expect.equal True
+        , test "ToggleRowExpanded collapses expanded row" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.ToggleRowExpanded "row1")
+                    |> Table.update (Table.ToggleRowExpanded "row1")
+                    |> Table.isExpanded "row1"
+                    |> Expect.equal False
+        , test "ResizeColumn stores width" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.ResizeColumn (ColumnId "name") 200)
+                    |> Table.columnWidths
+                    |> Dict.get "name"
+                    |> Expect.equal (Just 200)
+        , test "SelectAll is handled (no-op without row context)" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.update Table.SelectAll
+                in
+                Table.Selection.isSomeSelected (Table.selectionState state)
+                    |> Expect.equal False
+        , test "RangeSelect is handled" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.update (Table.RangeSelect "row1")
+                in
+                Table.Selection.isSomeSelected (Table.selectionState state)
+                    |> Expect.equal False
+        , test "ReorderColumn is handled" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.update (Table.ReorderColumn (ColumnId "name") 0)
+                in
+                Table.columnOrder state
+                    |> Expect.equal []
+        ]
+
+
+processTests : Test
+processTests =
+    describe "process"
+        [ test "returns all rows on page 1 when page size > data size" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    viewData = Table.process testConfig state people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 5
+        , test "paginates correctly" <|
+            \() ->
+                let
+                    state = Table.init 2
+                    viewData = Table.process testConfig state people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 2
+        , test "second page has correct rows" <|
+            \() ->
+                let
+                    state = Table.init 2
+                        |> Table.update (Table.GoToPage 2)
+                    viewData = Table.process testConfig state people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 2
+        , test "sorts rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SortBy (ColumnId "name"))
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Alice", "Bob", "Charlie", "Diana", "Eve" ]
+        , test "sorts rows descending" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SortBy (ColumnId "name"))
+                            |> Table.update (Table.SortBy (ColumnId "name"))
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Eve", "Diana", "Charlie", "Bob", "Alice" ]
+        , test "filters rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Alice", "Charlie" ]
+        , test "annotates selection state" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SelectRow "1")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map .isSelected viewData.rows
+                    |> Expect.equal [ True, False, False, False, False ]
+        , test "annotates expansion state" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.ToggleRowExpanded "2")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map .isExpanded viewData.rows
+                    |> Expect.equal [ False, True, False, False, False ]
+        , test "annotates row indices" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    viewData = Table.process testConfig state people
+                in
+                List.map .index viewData.rows
+                    |> Expect.equal [ 0, 1, 2, 3, 4 ]
+        , test "paginationInfo reflects filtered count" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                viewData.paginationInfo.totalRows
+                    |> Expect.equal 2
+        , test "visibleColumns returns visible column IDs" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    viewData = Table.process testConfig state people
+                in
+                List.length viewData.visibleColumns
+                    |> Expect.equal 2
+        , test "isAllSelected reflects page selection" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SelectRow "1")
+                            |> Table.update (Table.SelectRow "2")
+                            |> Table.update (Table.SelectRow "3")
+                            |> Table.update (Table.SelectRow "4")
+                            |> Table.update (Table.SelectRow "5")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                viewData.isAllSelected
+                    |> Expect.equal True
+        , test "isSomeSelected reflects partial selection" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SelectRow "1")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                viewData.isSomeSelected
+                    |> Expect.equal True
+        , test "row IDs are correct" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    viewData = Table.process testConfig state people
+                in
+                List.map .id viewData.rows
+                    |> Expect.equal [ "1", "2", "3", "4", "5" ]
+        ]
+
+
+accessorTests : Test
+accessorTests =
+    describe "state accessors"
+        [ test "sortState returns sort state" <|
+            \() ->
+                Table.init 10
+                    |> Table.sortState
+                    |> Table.Sort.isSorted
+                    |> Expect.equal False
+        , test "filterState returns filter state" <|
+            \() ->
+                Table.init 10
+                    |> Table.filterState
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal False
+        , test "paginationState returns pagination state" <|
+            \() ->
+                Table.init 10
+                    |> Table.paginationState
+                    |> .pageSize
+                    |> Expect.equal 10
+        , test "selectionState returns selection state" <|
+            \() ->
+                Table.init 10
+                    |> Table.selectionState
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal False
+        , test "expandedRows returns expanded set" <|
+            \() ->
+                Table.init 10
+                    |> Table.expandedRows
+                    |> Set.isEmpty
+                    |> Expect.equal True
+        , test "columnOrder returns column order list" <|
+            \() ->
+                Table.init 10
+                    |> Table.columnOrder
+                    |> Expect.equal []
+        , test "columnWidths returns width dict" <|
+            \() ->
+                Table.init 10
+                    |> Table.columnWidths
+                    |> Dict.isEmpty
+                    |> Expect.equal True
+        ]
+
+
+resetTests : Test
+resetTests =
+    describe "reset functions"
+        [ test "resetFilters clears filters and goes to page 1" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                            |> Table.update (Table.GoToPage 3)
+                            |> Table.resetFilters
+                in
+                ( Table.Filter.isFiltered (Table.filterState state)
+                , (Table.paginationState state).currentPage
+                )
+                    |> Expect.equal ( False, 1 )
+        , test "resetSort clears sorting" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> Table.resetSort
+                    |> Table.sortState
+                    |> Table.Sort.isSorted
+                    |> Expect.equal False
+        , test "resetToFirstPage goes to page 1" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.GoToPage 5)
+                    |> Table.resetToFirstPage
+                    |> Table.paginationState
+                    |> .currentPage
+                    |> Expect.equal 1
+        , test "resetAll clears sort" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> Table.resetAll 25
+                    |> Table.sortState
+                    |> Table.Sort.isSorted
+                    |> Expect.equal False
+        , test "resetAll clears filters" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                    |> Table.resetAll 25
+                    |> Table.filterState
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal False
+        , test "resetAll clears selection" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.SelectRow "1")
+                    |> Table.resetAll 25
+                    |> Table.selectionState
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal False
+        , test "resetAll clears expanded rows" <|
+            \() ->
+                Table.init 10
+                    |> Table.update (Table.ToggleRowExpanded "1")
+                    |> Table.resetAll 25
+                    |> Table.expandedRows
+                    |> Set.isEmpty
+                    |> Expect.equal True
+        , test "resetAll sets new page size" <|
+            \() ->
+                Table.init 10
+                    |> Table.resetAll 25
+                    |> Table.paginationState
+                    |> .pageSize
+                    |> Expect.equal 25
+        ]
+
+
+ariaTests : Test
+ariaTests =
+    describe "ariaSortAttrs"
+        [ test "returns aria-sort none for unsorted column" <|
+            \() ->
+                let
+                    attrs = Table.ariaSortAttrs (ColumnId "name") (Table.init 10)
+                in
+                List.length attrs
+                    |> Expect.equal 1
+        , test "returns aria-sort ascending for ascending column" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.update (Table.SortBy (ColumnId "name"))
+                    attrs = Table.ariaSortAttrs (ColumnId "name") state
+                in
+                List.length attrs
+                    |> Expect.equal 1
+        , test "returns aria-sort descending for descending column" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.update (Table.SortBy (ColumnId "name"))
+                        |> Table.update (Table.SortBy (ColumnId "name"))
+                    attrs = Table.ariaSortAttrs (ColumnId "name") state
+                in
+                List.length attrs
+                    |> Expect.equal 1
+        ]
+
+
+serverSideTests : Test
+serverSideTests =
+    describe "server-side mode"
+        [ test "process skips filtering in server-side mode" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+
+                    viewData =
+                        Table.process serverSideConfig state people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 5
+        , test "process skips sorting in server-side mode" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SortBy (ColumnId "name"))
+                            |> Table.update (Table.SortBy (ColumnId "name"))
+
+                    viewData =
+                        Table.process serverSideConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Alice", "Bob", "Charlie", "Diana", "Eve" ]
+        , test "process skips pagination in server-side mode" <|
+            \() ->
+                let
+                    state = Table.init 2
+
+                    viewData =
+                        Table.process serverSideConfig state people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 5
+        , test "process still annotates rows in server-side mode" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SelectRow "1")
+
+                    viewData =
+                        Table.process serverSideConfig state people
+                in
+                List.map .isSelected viewData.rows
+                    |> Expect.equal [ True, False, False, False, False ]
+        ]
+
+
+hiddenColumnTests : Test
+hiddenColumnTests =
+    describe "hidden columns"
+        [ test "hidden column excluded from visibleColumns" <|
+            \() ->
+                let
+                    viewData = Table.process configWithHidden (Table.init 10) people
+                in
+                List.length viewData.visibleColumns
+                    |> Expect.equal 1
+        , test "hidden column still in config columns" <|
+            \() ->
+                List.length configWithHidden.columns
+                    |> Expect.equal 2
+        ]
+
+
+emptyDataTests : Test
+emptyDataTests =
+    describe "empty data"
+        [ test "process with empty data" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) []
+                in
+                List.length viewData.rows
+                    |> Expect.equal 0
+        , test "empty data paginationInfo" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) []
+                in
+                viewData.paginationInfo.totalRows
+                    |> Expect.equal 0
+        , test "empty data isAllSelected false" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) []
+                in
+                viewData.isAllSelected
+                    |> Expect.equal False
+        , test "empty data isSomeSelected false" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) []
+                in
+                viewData.isSomeSelected
+                    |> Expect.equal False
+        , test "single row data" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) [ alice ]
+                in
+                List.length viewData.rows
+                    |> Expect.equal 1
+        , test "filter and sort together" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SortBy (ColumnId "age"))
+                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> List.length
+                    |> Expect.equal 2
+        , test "global search across data" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> Table.update (Table.SetGlobalSearch "li")
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Alice", "Charlie" ]
+        ]

@@ -1,0 +1,287 @@
+module Test.Filter exposing (main, tests)
+
+
+import Basics exposing (..)
+import Dict
+import Expect
+import Html
+import String
+import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Filter
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Table.Filter"
+        [ initTests
+        , columnFilterTests
+        , globalSearchTests
+        , queryTests
+        , applyFilterTests
+        , clearTests
+        , combinedFilterTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "initialFilter"
+        [ test "not filtered" <|
+            \() ->
+                Table.Filter.isFiltered Table.Filter.initialFilter
+                    |> Expect.equal False
+        , test "empty global search" <|
+            \() ->
+                Table.Filter.globalSearch Table.Filter.initialFilter
+                    |> Expect.equal ""
+        , test "empty column filters" <|
+            \() ->
+                Table.Filter.activeFilters Table.Filter.initialFilter
+                    |> Expect.equal []
+        ]
+
+
+columnFilterTests : Test
+columnFilterTests =
+    describe "setColumnFilter"
+        [ test "sets a column filter" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "alice"
+                    |> Table.Filter.columnFilter (ColumnId "name")
+                    |> Expect.equal "alice"
+        , test "empty string removes filter" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "alice"
+                    |> Table.Filter.setColumnFilter (ColumnId "name") ""
+                    |> Table.Filter.columnFilter (ColumnId "name")
+                    |> Expect.equal ""
+        , test "returns empty for unset" <|
+            \() ->
+                Table.Filter.columnFilter (ColumnId "unknown") Table.Filter.initialFilter
+                    |> Expect.equal ""
+        , test "multiple column filters" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "a") "x"
+                    |> Table.Filter.setColumnFilter (ColumnId "b") "y"
+                    |> Table.Filter.activeFilters
+                    |> List.length
+                    |> Expect.equal 2
+        , test "updates existing filter" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "old"
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "new"
+                    |> Table.Filter.columnFilter (ColumnId "name")
+                    |> Expect.equal "new"
+        ]
+
+
+globalSearchTests : Test
+globalSearchTests =
+    describe "setGlobalSearch"
+        [ test "sets global search" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setGlobalSearch "hello"
+                    |> Table.Filter.globalSearch
+                    |> Expect.equal "hello"
+        , test "makes state active" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setGlobalSearch "x"
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal True
+        , test "empty global search not filtered alone" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setGlobalSearch ""
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal False
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "isFiltered false initially" <|
+            \() ->
+                Table.Filter.isFiltered Table.Filter.initialFilter
+                    |> Expect.equal False
+        , test "isFiltered true with column filter" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "x") "y"
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal True
+        , test "activeFilters returns ColumnId values" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "a"
+                    |> Table.Filter.activeFilters
+                    |> List.map (\( ColumnId id, _ ) -> id)
+                    |> Expect.equal [ "name" ]
+        , test "activeFilters returns values" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "name") "val"
+                    |> Table.Filter.activeFilters
+                    |> List.map (\( _, v ) -> v)
+                    |> Expect.equal [ "val" ]
+        ]
+
+
+mkFilterCol : String -> AnyColumn String msg
+mkFilterCol colName =
+    AnyColumn
+        { id = ColumnId colName
+        , header = Table.Column.TextHeader colName
+        , renderCell = \v -> Html.text v
+        , sortFn = Nothing
+        , filterFn = Just (\query row -> String.contains query row)
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+mkNoFilterCol : String -> AnyColumn String msg
+mkNoFilterCol colName =
+    AnyColumn
+        { id = ColumnId colName
+        , header = Table.Column.TextHeader colName
+        , renderCell = \v -> Html.text v
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+applyFilterTests : Test
+applyFilterTests =
+    describe "applyFilter"
+        [ test "no filters returns all" <|
+            \() ->
+                Table.Filter.applyFilter [] Table.Filter.initialFilter [ "a", "b", "c" ]
+                    |> Expect.equal [ "a", "b", "c" ]
+        , test "column filter matches" <|
+            \() ->
+                let
+                    state = Table.Filter.setColumnFilter (ColumnId "name") "li" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state [ "Alice", "Bob", "Charlie" ]
+                    |> Expect.equal [ "Alice", "Charlie" ]
+        , test "global search matches" <|
+            \() ->
+                let
+                    state = Table.Filter.setGlobalSearch "ob" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state [ "Alice", "Bob", "Charlie" ]
+                    |> Expect.equal [ "Bob" ]
+        , test "global search skips no-filter columns" <|
+            \() ->
+                let
+                    state = Table.Filter.setGlobalSearch "ob" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkNoFilterCol "name" ] state [ "Alice", "Bob", "Charlie" ]
+                    |> Expect.equal []
+        , test "unknown column filter passes all" <|
+            \() ->
+                let
+                    state = Table.Filter.setColumnFilter (ColumnId "unknown") "x" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [] state [ "a", "b", "c" ]
+                    |> Expect.equal [ "a", "b", "c" ]
+        , test "empty data with filter" <|
+            \() ->
+                let
+                    state = Table.Filter.setColumnFilter (ColumnId "name") "x" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state []
+                    |> Expect.equal []
+        , test "filter matches nothing" <|
+            \() ->
+                let
+                    state = Table.Filter.setColumnFilter (ColumnId "name") "zzz" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state [ "Alice", "Bob" ]
+                    |> Expect.equal []
+        , test "filter matches everything" <|
+            \() ->
+                let
+                    state = Table.Filter.setColumnFilter (ColumnId "name") "" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state [ "Alice", "Bob" ]
+                    |> Expect.equal [ "Alice", "Bob" ]
+        ]
+
+
+clearTests : Test
+clearTests =
+    describe "clear"
+        [ test "clearColumnFilter removes specific filter" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "a") "x"
+                    |> Table.Filter.setColumnFilter (ColumnId "b") "y"
+                    |> Table.Filter.clearColumnFilter (ColumnId "a")
+                    |> Table.Filter.columnFilter (ColumnId "a")
+                    |> Expect.equal ""
+        , test "clearColumnFilter preserves others" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "a") "x"
+                    |> Table.Filter.setColumnFilter (ColumnId "b") "y"
+                    |> Table.Filter.clearColumnFilter (ColumnId "a")
+                    |> Table.Filter.columnFilter (ColumnId "b")
+                    |> Expect.equal "y"
+        , test "clearAllFilters clears everything" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.setColumnFilter (ColumnId "a") "x"
+                    |> Table.Filter.setGlobalSearch "hello"
+                    |> Table.Filter.clearAllFilters
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal False
+        , test "clearColumnFilter on nonexistent is no-op" <|
+            \() ->
+                Table.Filter.initialFilter
+                    |> Table.Filter.clearColumnFilter (ColumnId "nonexistent")
+                    |> Table.Filter.isFiltered
+                    |> Expect.equal False
+        ]
+
+
+combinedFilterTests : Test
+combinedFilterTests =
+    describe "combined filters"
+        [ test "column filter AND global search" <|
+            \() ->
+                let
+                    state =
+                        Table.Filter.initialFilter
+                            |> Table.Filter.setColumnFilter (ColumnId "name") "A"
+                            |> Table.Filter.setGlobalSearch "A"
+                in
+                Table.Filter.applyFilter [ mkFilterCol "name" ] state [ "Alice", "Anna", "Bob" ]
+                    |> Expect.equal [ "Alice", "Anna" ]
+        , test "global search with multiple filterable columns" <|
+            \() ->
+                let
+                    state = Table.Filter.setGlobalSearch "x" Table.Filter.initialFilter
+                in
+                Table.Filter.applyFilter [ mkFilterCol "a", mkFilterCol "b" ] state [ "ax", "by", "cx" ]
+                    |> Expect.equal [ "ax", "cx" ]
+        ]

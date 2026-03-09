@@ -1,0 +1,275 @@
+module Test.Sort exposing (main, tests)
+
+
+import Basics exposing (..)
+import Expect
+import Html
+import String
+import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Sort
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Table.Sort"
+        [ initTests
+        , toggleTests
+        , directionTests
+        , applySortTests
+        , multiColumnSortTests
+        , queryTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "initialization"
+        [ test "initialSort has no sorted columns" <|
+            \() ->
+                Table.Sort.isSorted Table.Sort.initialSort
+                    |> Expect.equal False
+        , test "initialSortBy has one sorted column" <|
+            \() ->
+                Table.Sort.initialSortBy (ColumnId "name") Ascending
+                    |> Table.Sort.isSorted
+                    |> Expect.equal True
+        , test "initialSortBy stores correct direction" <|
+            \() ->
+                Table.Sort.initialSortBy (ColumnId "name") Descending
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Descending
+        , test "initialSortBy Ascending" <|
+            \() ->
+                Table.Sort.initialSortBy (ColumnId "x") Ascending
+                    |> Table.Sort.sortDirection (ColumnId "x")
+                    |> Expect.equal Ascending
+        ]
+
+
+toggleTests : Test
+toggleTests =
+    describe "toggleSort"
+        [ test "Unsorted -> Ascending" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Ascending
+        , test "Ascending -> Descending" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Descending
+        , test "Descending -> Unsorted" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Unsorted
+        , test "new sort becomes primary" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "name")
+                    |> Table.Sort.toggleSort (ColumnId "age")
+                    |> Table.Sort.sortedColumns
+                    |> List.head
+                    |> Maybe.map (\( ColumnId id, _ ) -> id)
+                    |> Expect.equal (Just "age")
+        , test "max 3 sort columns" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "a")
+                    |> Table.Sort.toggleSort (ColumnId "b")
+                    |> Table.Sort.toggleSort (ColumnId "c")
+                    |> Table.Sort.toggleSort (ColumnId "d")
+                    |> Table.Sort.sortedColumns
+                    |> List.length
+                    |> Expect.equal 3
+        , test "toggling existing column keeps others" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "a")
+                    |> Table.Sort.toggleSort (ColumnId "b")
+                    |> Table.Sort.toggleSort (ColumnId "a")
+                    |> Table.Sort.sortedColumns
+                    |> List.length
+                    |> Expect.equal 2
+        ]
+
+
+directionTests : Test
+directionTests =
+    describe "sortDirection"
+        [ test "returns Unsorted for unknown column" <|
+            \() ->
+                Table.Sort.sortDirection (ColumnId "unknown") Table.Sort.initialSort
+                    |> Expect.equal Unsorted
+        , test "returns Ascending after toggle" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "x")
+                    |> Table.Sort.sortDirection (ColumnId "x")
+                    |> Expect.equal Ascending
+        , test "returns correct direction for initialSortBy" <|
+            \() ->
+                Table.Sort.initialSortBy (ColumnId "name") Ascending
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Ascending
+        ]
+
+
+mkSortCol : String -> AnyColumn Int msg
+mkSortCol colName =
+    AnyColumn
+        { id = ColumnId colName
+        , header = Table.Column.TextHeader colName
+        , renderCell = \v -> Html.text (String.fromInt v)
+        , sortFn = Just (\a b -> compare a b)
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+mkNoSortCol : String -> AnyColumn Int msg
+mkNoSortCol colName =
+    AnyColumn
+        { id = ColumnId colName
+        , header = Table.Column.TextHeader colName
+        , renderCell = \v -> Html.text (String.fromInt v)
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+applySortTests : Test
+applySortTests =
+    describe "applySort"
+        [ test "no sort state returns original" <|
+            \() ->
+                Table.Sort.applySort [] Table.Sort.initialSort [ 3, 1, 2 ]
+                    |> Expect.equal [ 3, 1, 2 ]
+        , test "ascending sort" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Ascending) [ 3, 1, 2 ]
+                    |> Expect.equal [ 1, 2, 3 ]
+        , test "descending sort" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Descending) [ 3, 1, 2 ]
+                    |> Expect.equal [ 3, 2, 1 ]
+        , test "no sort function returns original" <|
+            \() ->
+                Table.Sort.applySort [ mkNoSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Ascending) [ 3, 1, 2 ]
+                    |> Expect.equal [ 3, 1, 2 ]
+        , test "Unsorted direction returns original order" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Unsorted) [ 3, 1, 2 ]
+                    |> Expect.equal [ 3, 1, 2 ]
+        , test "sort column not in columns list" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "other" ] (Table.Sort.initialSortBy (ColumnId "val") Ascending) [ 3, 1, 2 ]
+                    |> Expect.equal [ 3, 1, 2 ]
+        , test "empty list sorts to empty" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Ascending) []
+                    |> Expect.equal []
+        , test "single element" <|
+            \() ->
+                Table.Sort.applySort [ mkSortCol "val" ] (Table.Sort.initialSortBy (ColumnId "val") Ascending) [ 42 ]
+                    |> Expect.equal [ 42 ]
+        ]
+
+
+multiColumnSortTests : Test
+multiColumnSortTests =
+    describe "multi-column sort"
+        [ test "breaks ties with secondary sort" <|
+            \() ->
+                let
+                    nameCol =
+                        AnyColumn
+                            { id = ColumnId "name"
+                            , header = Table.Column.TextHeader "Name"
+                            , renderCell = \r -> Html.text (Tuple.first r)
+                            , sortFn = Just (\a b -> compare (Tuple.first a) (Tuple.first b))
+                            , filterFn = Nothing
+                            , width = Nothing
+                            , minWidth = Nothing
+                            , maxWidth = Nothing
+                            , visible = True
+                            }
+
+                    ageCol =
+                        AnyColumn
+                            { id = ColumnId "age"
+                            , header = Table.Column.TextHeader "Age"
+                            , renderCell = \r -> Html.text (String.fromInt (Tuple.second r))
+                            , sortFn = Just (\a b -> compare (Tuple.second a) (Tuple.second b))
+                            , filterFn = Nothing
+                            , width = Nothing
+                            , minWidth = Nothing
+                            , maxWidth = Nothing
+                            , visible = True
+                            }
+
+                    state =
+                        { columns =
+                            [ ( ColumnId "name", Ascending )
+                            , ( ColumnId "age", Ascending )
+                            ]
+                        }
+
+                    data =
+                        [ ( "Alice", 30 )
+                        , ( "Alice", 25 )
+                        , ( "Bob", 20 )
+                        ]
+                in
+                Table.Sort.applySort [ nameCol, ageCol ] state data
+                    |> List.map Tuple.second
+                    |> Expect.equal [ 25, 30, 20 ]
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "sortedColumns returns list in priority order" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "a")
+                    |> Table.Sort.toggleSort (ColumnId "b")
+                    |> Table.Sort.sortedColumns
+                    |> List.map (\( ColumnId id, _ ) -> id)
+                    |> Expect.equal [ "b", "a" ]
+        , test "sortedColumns empty for initial" <|
+            \() ->
+                Table.Sort.sortedColumns Table.Sort.initialSort
+                    |> Expect.equal []
+        , test "isSorted false for empty" <|
+            \() ->
+                Table.Sort.isSorted Table.Sort.initialSort
+                    |> Expect.equal False
+        , test "isSorted true after toggle" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSort (ColumnId "x")
+                    |> Table.Sort.isSorted
+                    |> Expect.equal True
+        ]

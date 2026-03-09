@@ -1,0 +1,273 @@
+module Test.Column exposing (main, tests)
+
+
+import Basics exposing (..)
+import Expect
+import Html
+import String
+import Table.Column exposing (AnyColumn(..), ColumnId(..), ColumnWidth(..), Header(..), SortDirection(..))
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Table.Column"
+        [ textColumnTests
+        , intColumnTests
+        , floatColumnTests
+        , customColumnTests
+        , displayColumnTests
+        , modifierTests
+        , queryTests
+        , widthTests
+        ]
+
+
+textColumnTests : Test
+textColumnTests =
+    describe "textColumn"
+        [ test "correct ID" <|
+            \() ->
+                Table.Column.columnId (Table.Column.textColumn { id = "name", header = "Name", accessor = identity })
+                    |> Expect.equal (ColumnId "name")
+        , test "visible by default" <|
+            \() ->
+                Table.Column.isVisible (Table.Column.textColumn { id = "name", header = "Name", accessor = identity })
+                    |> Expect.equal True
+        , test "no sort by default" <|
+            \() ->
+                let
+                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                in
+                c.sortFn |> Expect.equal Nothing
+        , test "no filter by default" <|
+            \() ->
+                let
+                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                in
+                c.filterFn |> Expect.equal Nothing
+        , test "header text" <|
+            \() ->
+                Table.Column.headerText (Table.Column.textColumn { id = "n", header = "Name", accessor = identity })
+                    |> Expect.equal "Name"
+        , test "no width" <|
+            \() ->
+                let
+                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                in
+                c.width |> Expect.equal Nothing
+        , test "no minWidth" <|
+            \() ->
+                let
+                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                in
+                c.minWidth |> Expect.equal Nothing
+        , test "no maxWidth" <|
+            \() ->
+                let
+                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                in
+                c.maxWidth |> Expect.equal Nothing
+        ]
+
+
+intColumnTests : Test
+intColumnTests =
+    describe "intColumn"
+        [ test "correct ID" <|
+            \() ->
+                Table.Column.columnId (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                    |> Expect.equal (ColumnId "age")
+        , test "header text" <|
+            \() ->
+                Table.Column.headerText (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                    |> Expect.equal "Age"
+        , test "visible" <|
+            \() ->
+                Table.Column.isVisible (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                    |> Expect.equal True
+        ]
+
+
+floatColumnTests : Test
+floatColumnTests =
+    describe "floatColumn"
+        [ test "correct ID" <|
+            \() ->
+                Table.Column.columnId (Table.Column.floatColumn { id = "sc", header = "Score", accessor = identity })
+                    |> Expect.equal (ColumnId "sc")
+        , test "header text" <|
+            \() ->
+                Table.Column.headerText (Table.Column.floatColumn { id = "sc", header = "Score", accessor = identity })
+                    |> Expect.equal "Score"
+        ]
+
+
+customColumnTests : Test
+customColumnTests =
+    describe "customColumn"
+        [ test "with sort function" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.customColumn
+                            { id = "v", header = "V", accessor = identity
+                            , render = \_ v -> Html.text (String.fromInt v)
+                            , sort = Just compare, filter = Nothing }
+                in
+                case c.sortFn of
+                    Just fn -> fn 1 2 |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort"
+        , test "with filter function" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.customColumn
+                            { id = "v", header = "V", accessor = identity
+                            , render = \_ _ -> Html.text ""
+                            , sort = Nothing, filter = Just (\q v -> v == q) }
+                in
+                case c.filterFn of
+                    Just fn -> ( fn "a" "a", fn "a" "b" ) |> Expect.equal ( True, False )
+                    Nothing -> Expect.fail "expected filter"
+        , test "without sort or filter" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.customColumn
+                            { id = "v", header = "V", accessor = identity
+                            , render = \_ _ -> Html.text ""
+                            , sort = Nothing, filter = Nothing }
+                in
+                ( c.sortFn, c.filterFn ) |> Expect.equal ( Nothing, Nothing )
+        ]
+
+
+displayColumnTests : Test
+displayColumnTests =
+    describe "displayColumn"
+        [ test "no sort or filter" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.displayColumn
+                            { id = "act", header = TextHeader "Actions"
+                            , render = \_ -> Html.text "" }
+                in
+                ( c.sortFn, c.filterFn ) |> Expect.equal ( Nothing, Nothing )
+        , test "HtmlHeader returns empty headerText" <|
+            \() ->
+                Table.Column.headerText
+                    (Table.Column.displayColumn
+                        { id = "act", header = HtmlHeader (\_ -> Html.text "")
+                        , render = \_ -> Html.text "" })
+                    |> Expect.equal ""
+        , test "TextHeader returns text" <|
+            \() ->
+                Table.Column.headerText
+                    (Table.Column.displayColumn
+                        { id = "act", header = TextHeader "Actions"
+                        , render = \_ -> Html.text "" })
+                    |> Expect.equal "Actions"
+        ]
+
+
+modifierTests : Test
+modifierTests =
+    describe "modifiers"
+        [ test "sortableWith adds sort" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                            |> Table.Column.sortableWith (\a b -> compare a b)
+                in
+                case c.sortFn of
+                    Just fn -> fn "a" "b" |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort"
+        , test "filterableWith adds filter" <|
+            \() ->
+                let
+                    (AnyColumn c) =
+                        Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                            |> Table.Column.filterableWith { filter = \q r -> String.contains q r, placeholder = "" }
+                in
+                case c.filterFn of
+                    Just fn -> ( fn "li" "Alice", fn "zz" "Alice" ) |> Expect.equal ( True, False )
+                    Nothing -> Expect.fail "expected filter"
+        , test "withWidth PixelWidth" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (PixelWidth 200)
+                in c.width |> Expect.equal (Just (PixelWidth 200))
+        , test "withWidth PercentWidth" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (PercentWidth 50.0)
+                in c.width |> Expect.equal (Just (PercentWidth 50.0))
+        , test "withWidth FrWidth" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (FrWidth 1.0)
+                in c.width |> Expect.equal (Just (FrWidth 1.0))
+        , test "withWidth FitContent" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth FitContent
+                in c.width |> Expect.equal (Just FitContent)
+        , test "withMinWidth" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withMinWidth 50
+                in c.minWidth |> Expect.equal (Just 50)
+        , test "withMaxWidth" <|
+            \() ->
+                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withMaxWidth 300
+                in c.maxWidth |> Expect.equal (Just 300)
+        , test "hidden" <|
+            \() ->
+                Table.Column.textColumn { id = "n", header = "N", accessor = identity }
+                    |> Table.Column.hidden
+                    |> Table.Column.isVisible
+                    |> Expect.equal False
+        , test "sortable identity" <|
+            \() ->
+                Table.Column.columnId (Table.Column.sortable (Table.Column.textColumn { id = "n", header = "N", accessor = identity }))
+                    |> Expect.equal (ColumnId "n")
+        , test "filterable identity" <|
+            \() ->
+                Table.Column.columnId (Table.Column.filterable (Table.Column.textColumn { id = "n", header = "N", accessor = identity }))
+                    |> Expect.equal (ColumnId "n")
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "columnIdToString" <|
+            \() -> Table.Column.columnIdToString (ColumnId "test") |> Expect.equal "test"
+        , test "id creates ColumnId" <|
+            \() -> Table.Column.id "test" |> Expect.equal (ColumnId "test")
+        , test "ColumnIds equal" <|
+            \() -> Expect.equal (Table.Column.id "x") (Table.Column.id "x")
+        , test "ColumnIds not equal" <|
+            \() -> Expect.notEqual (Table.Column.id "x") (Table.Column.id "y")
+        ]
+
+
+widthTests : Test
+widthTests =
+    describe "ColumnWidth variants"
+        [ test "PixelWidth equality" <|
+            \() ->
+                Expect.equal (PixelWidth 100) (PixelWidth 100)
+        , test "PercentWidth equality" <|
+            \() ->
+                Expect.equal (PercentWidth 50.0) (PercentWidth 50.0)
+        , test "FrWidth equality" <|
+            \() ->
+                Expect.equal (FrWidth 2.0) (FrWidth 2.0)
+        , test "FitContent equality" <|
+            \() ->
+                Expect.equal FitContent FitContent
+        ]

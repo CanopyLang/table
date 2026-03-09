@@ -1,0 +1,439 @@
+module Table exposing
+    ( State
+    , Config
+    , Msg(..)
+    , ViewData
+    , RowData
+    , init
+    , initWithSort
+    , update
+    , process
+    , sortState
+    , filterState
+    , paginationState
+    , selectionState
+    , isExpanded
+    , expandedRows
+    , resetFilters
+    , resetSort
+    , resetToFirstPage
+    , resetAll
+    , columnOrder
+    , columnWidths
+    , ariaSortAttrs
+    )
+
+
+{-| Headless data table with sorting, filtering, pagination, and row selection.
+
+This module provides the core TEA integration for data tables. It manages
+table state (sorting, filtering, pagination, selection, expansion) and
+provides a processing pipeline that transforms raw data into annotated
+rows ready for rendering.
+
+The key principle (from elm-sortable-table): Config contains functions
+and must NOT be stored in Model. State contains only serializable data
+and belongs in Model.
+
+# Types
+@docs State, Config, Msg, ViewData, RowData
+
+# Initialization
+@docs init, initWithSort
+
+# Update
+@docs update
+
+# Processing
+@docs process
+
+# State Accessors
+@docs sortState, filterState, paginationState, selectionState
+@docs isExpanded, expandedRows, columnOrder, columnWidths
+
+# Reset
+@docs resetFilters, resetSort, resetToFirstPage, resetAll
+
+# Accessibility
+@docs ariaSortAttrs
+-}
+
+
+import Dict exposing (Dict)
+import Html
+import Html.Attributes
+import List
+import Set exposing (Set)
+import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Filter exposing (FilterState)
+import Table.Pagination exposing (PaginationInfo, PaginationState, PageSizeOption)
+import Table.Selection exposing (SelectionMode(..), SelectionState)
+import Table.Sort exposing (SortState)
+
+
+{-| The full table state, stored in the user's Model.
+Contains only serializable data -- no functions.
+-}
+type alias State =
+    { sort : SortState
+    , filter : FilterState
+    , pagination : PaginationState
+    , selection : SelectionState
+    , colOrder : List ColumnId
+    , colWidths : Dict String Int
+    , expanded : Set String
+    }
+
+
+{-| Table configuration. Contains functions (column accessors, renderers,
+comparators, filter functions), so it must NOT be stored in the Model.
+Create it as a top-level value or in the view function.
+-}
+type alias Config row msg =
+    { columns : List (AnyColumn row msg)
+    , toId : row -> String
+    , toMsg : Msg -> msg
+    , pageSizeOptions : List PageSizeOption
+    , serverSide : Bool
+    }
+
+
+{-| Messages produced by the table. The user wraps these in their
+own message type via Config.toMsg.
+-}
+type Msg
+    = SortBy ColumnId
+    | SetColumnFilter ColumnId String
+    | SetGlobalSearch String
+    | GoToPage Int
+    | SetPageSize Int
+    | SelectRow String
+    | DeselectRow String
+    | SelectAll
+    | DeselectAll
+    | RangeSelect String
+    | ToggleRowExpanded String
+    | ReorderColumn ColumnId Int
+    | ResizeColumn ColumnId Int
+
+
+{-| The processed table data, produced by applying sort/filter/pagination
+to the raw data. This is what the user renders.
+-}
+type alias ViewData row =
+    { rows : List (RowData row)
+    , paginationInfo : PaginationInfo
+    , visibleColumns : List ColumnId
+    , isAllSelected : Bool
+    , isSomeSelected : Bool
+    }
+
+
+{-| A single row in the processed table data, with selection
+and expansion state attached.
+-}
+type alias RowData row =
+    { data : row
+    , id : String
+    , isSelected : Bool
+    , isExpanded : Bool
+    , index : Int
+    }
+
+
+{-| Initialize table state with default values and the given page size. -}
+init : Int -> State
+init pageSize =
+    { sort = Table.Sort.initialSort
+    , filter = Table.Filter.initialFilter
+    , pagination = Table.Pagination.initialPagination pageSize
+    , selection = Table.Selection.initialSelection MultiSelect
+    , colOrder = []
+    , colWidths = Dict.empty
+    , expanded = Set.empty
+    }
+
+
+{-| Initialize table state with a default sort column and direction. -}
+initWithSort : Int -> ColumnId -> SortDirection -> State
+initWithSort pageSize colId dir =
+    let
+        base = init pageSize
+    in
+    { base | sort = Table.Sort.initialSortBy colId dir }
+
+
+{-| Handle a table message. Updates the table state.
+In server-side mode, sorting/filtering/pagination messages update
+state but do not process data -- the user fetches new data from
+the server based on the updated state.
+-}
+update : Msg -> State -> State
+update msg state =
+    case msg of
+        SortBy colId ->
+            let
+                s = state
+            in
+            { s | sort = Table.Sort.toggleSort colId state.sort }
+
+        SetColumnFilter colId value ->
+            let
+                s = state
+                newFilter = Table.Filter.setColumnFilter colId value state.filter
+            in
+            { s | filter = newFilter, pagination = Table.Pagination.firstPage state.pagination }
+
+        SetGlobalSearch term ->
+            let
+                s = state
+                newFilter = Table.Filter.setGlobalSearch term state.filter
+            in
+            { s | filter = newFilter, pagination = Table.Pagination.firstPage state.pagination }
+
+        GoToPage page ->
+            let
+                s = state
+            in
+            { s | pagination = Table.Pagination.goToPage page state.pagination }
+
+        SetPageSize size ->
+            let
+                s = state
+            in
+            { s | pagination = Table.Pagination.setPageSize size state.pagination }
+
+        SelectRow rowId ->
+            let
+                s = state
+            in
+            { s | selection = Table.Selection.select rowId state.selection }
+
+        DeselectRow rowId ->
+            let
+                s = state
+            in
+            { s | selection = Table.Selection.deselect rowId state.selection }
+
+        SelectAll ->
+            state
+
+        DeselectAll ->
+            let
+                s = state
+            in
+            { s | selection = Table.Selection.deselectAll state.selection }
+
+        RangeSelect rowId ->
+            state
+
+        ToggleRowExpanded rowId ->
+            let
+                s = state
+                newExpanded =
+                    if Set.member rowId state.expanded then
+                        Set.remove rowId state.expanded
+                    else
+                        Set.insert rowId state.expanded
+            in
+            { s | expanded = newExpanded }
+
+        ReorderColumn colId newIndex ->
+            state
+
+        ResizeColumn (ColumnId colId) width ->
+            let
+                s = state
+            in
+            { s | colWidths = Dict.insert colId width state.colWidths }
+
+
+{-| Process raw data through the table pipeline:
+filter -> sort -> paginate -> attach selection/expansion state.
+This is the core function that transforms raw data into ViewData
+for rendering. Call this in your view function.
+
+In server-side mode, filter/sort/paginate are skipped (the server
+already did that) and only annotation runs.
+-}
+process : Config row msg -> State -> List row -> ViewData row
+process config state rows =
+    let
+        filtered =
+            if config.serverSide then
+                rows
+            else
+                Table.Filter.applyFilter config.columns state.filter rows
+
+        sorted =
+            if config.serverSide then
+                filtered
+            else
+                Table.Sort.applySort config.columns state.sort filtered
+
+        totalFiltered =
+            List.length sorted
+
+        paginated =
+            if config.serverSide then
+                sorted
+            else
+                Table.Pagination.applyPagination state.pagination sorted
+
+        info =
+            Table.Pagination.paginationInfo state.pagination totalFiltered
+
+        allPageIds =
+            List.map config.toId paginated
+
+        annotatedRows =
+            annotateRows config state paginated 0
+
+        visibleCols =
+            List.filterMap
+                (\col ->
+                    if Table.Column.isVisible col then
+                        Just (Table.Column.columnId col)
+                    else
+                        Nothing
+                )
+                config.columns
+    in
+    { rows = annotatedRows
+    , paginationInfo = info
+    , visibleColumns = visibleCols
+    , isAllSelected = Table.Selection.isAllSelected allPageIds state.selection
+    , isSomeSelected = Table.Selection.isSomeSelected state.selection
+    }
+
+
+annotateRows : Config row msg -> State -> List row -> Int -> List (RowData row)
+annotateRows config state rows idx =
+    case rows of
+        [] ->
+            []
+
+        row :: rest ->
+            let
+                rowId =
+                    config.toId row
+
+                annotated =
+                    { data = row
+                    , id = rowId
+                    , isSelected = Table.Selection.isSelected rowId state.selection
+                    , isExpanded = Set.member rowId state.expanded
+                    , index = idx
+                    }
+            in
+            annotated :: annotateRows config state rest (idx + 1)
+
+
+{-| Get the current sort state. -}
+sortState : State -> SortState
+sortState state =
+    state.sort
+
+
+{-| Get the current filter state. -}
+filterState : State -> FilterState
+filterState state =
+    state.filter
+
+
+{-| Get the current pagination state. -}
+paginationState : State -> PaginationState
+paginationState state =
+    state.pagination
+
+
+{-| Get the current selection state. -}
+selectionState : State -> SelectionState
+selectionState state =
+    state.selection
+
+
+{-| Check if a row is expanded by its ID. -}
+isExpanded : String -> State -> Bool
+isExpanded rowId state =
+    Set.member rowId state.expanded
+
+
+{-| Get the set of expanded row IDs. -}
+expandedRows : State -> Set String
+expandedRows state =
+    state.expanded
+
+
+{-| Reset all filters to empty and go to page 1. -}
+resetFilters : State -> State
+resetFilters state =
+    let
+        s = state
+    in
+    { s
+        | filter = Table.Filter.clearAllFilters state.filter
+        , pagination = Table.Pagination.firstPage state.pagination
+    }
+
+
+{-| Reset sorting to initial state (no sorting). -}
+resetSort : State -> State
+resetSort state =
+    let
+        s = state
+    in
+    { s | sort = Table.Sort.initialSort }
+
+
+{-| Reset pagination to the first page. -}
+resetToFirstPage : State -> State
+resetToFirstPage state =
+    let
+        s = state
+    in
+    { s | pagination = Table.Pagination.firstPage state.pagination }
+
+
+{-| Reset all state: sort, filter, pagination, selection, expansion. -}
+resetAll : Int -> State -> State
+resetAll pageSize state =
+    let
+        s = state
+    in
+    { s
+        | sort = Table.Sort.initialSort
+        , filter = Table.Filter.initialFilter
+        , pagination = Table.Pagination.initialPagination pageSize
+        , selection = Table.Selection.deselectAll state.selection
+        , expanded = Set.empty
+    }
+
+
+{-| Get the column order (list of column IDs). -}
+columnOrder : State -> List ColumnId
+columnOrder state =
+    state.colOrder
+
+
+{-| Get column widths that have been resized. -}
+columnWidths : State -> Dict String Int
+columnWidths state =
+    state.colWidths
+
+
+{-| Generate ARIA attributes for a sortable column header.
+Returns aria-sort attribute with the appropriate value based on
+the current sort direction of the column.
+-}
+ariaSortAttrs : ColumnId -> State -> List (Html.Attribute msg)
+ariaSortAttrs colId state =
+    case Table.Sort.sortDirection colId state.sort of
+        Unsorted ->
+            [ Html.Attributes.attribute "aria-sort" "none" ]
+
+        Ascending ->
+            [ Html.Attributes.attribute "aria-sort" "ascending" ]
+
+        Descending ->
+            [ Html.Attributes.attribute "aria-sort" "descending" ]

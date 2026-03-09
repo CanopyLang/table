@@ -1,0 +1,242 @@
+module Table.Selection exposing
+    ( SelectionState
+    , SelectionMode(..)
+    , initialSelection
+    , isSelected
+    , selectedIds
+    , selectedCount
+    , isAllSelected
+    , isSomeSelected
+    , select
+    , deselect
+    , toggle
+    , selectAll
+    , deselectAll
+    , rangeSelect
+    )
+
+
+{-| Row selection state and logic for data tables.
+
+Supports single-select, multi-select, and no-select modes.
+Provides range selection (Shift+click) for selecting contiguous
+rows between two endpoints.
+
+# Types
+@docs SelectionState, SelectionMode
+
+# State
+@docs initialSelection
+
+# Queries
+@docs isSelected, selectedIds, selectedCount, isAllSelected, isSomeSelected
+
+# Operations
+@docs select, deselect, toggle, selectAll, deselectAll, rangeSelect
+-}
+
+
+import List
+import Set exposing (Set)
+
+
+{-| Selection mode determines how row selection behaves. -}
+type SelectionMode
+    = SingleSelect
+    | MultiSelect
+    | NoSelect
+
+
+{-| The selection state: which rows are selected, the last selected row
+(for range selection), and the selection mode.
+-}
+type alias SelectionState =
+    { selected : Set String
+    , lastSelected : Maybe String
+    , mode : SelectionMode
+    }
+
+
+{-| Initial selection state with the given mode and no rows selected. -}
+initialSelection : SelectionMode -> SelectionState
+initialSelection mode =
+    { selected = Set.empty
+    , lastSelected = Nothing
+    , mode = mode
+    }
+
+
+{-| Check if a specific row is selected by its ID. -}
+isSelected : String -> SelectionState -> Bool
+isSelected rowId state =
+    Set.member rowId state.selected
+
+
+{-| Get the set of all selected row IDs. -}
+selectedIds : SelectionState -> Set String
+selectedIds state =
+    state.selected
+
+
+{-| Get the count of selected rows. -}
+selectedCount : SelectionState -> Int
+selectedCount state =
+    Set.size state.selected
+
+
+{-| Check if all rows from the given ID list are selected. -}
+isAllSelected : List String -> SelectionState -> Bool
+isAllSelected allIds state =
+    case allIds of
+        [] ->
+            False
+
+        _ ->
+            List.all (\rowId -> Set.member rowId state.selected) allIds
+
+
+{-| Check if at least one row is selected. -}
+isSomeSelected : SelectionState -> Bool
+isSomeSelected state =
+    not (Set.isEmpty state.selected)
+
+
+{-| Select a row by ID. In SingleSelect mode, this deselects all other rows.
+In NoSelect mode, this is a no-op.
+-}
+select : String -> SelectionState -> SelectionState
+select rowId state =
+    case state.mode of
+        NoSelect ->
+            state
+
+        SingleSelect ->
+            { selected = Set.singleton rowId
+            , lastSelected = Just rowId
+            , mode = SingleSelect
+            }
+
+        MultiSelect ->
+            { selected = Set.insert rowId state.selected
+            , lastSelected = Just rowId
+            , mode = MultiSelect
+            }
+
+
+{-| Deselect a row by ID. In NoSelect mode, this is a no-op. -}
+deselect : String -> SelectionState -> SelectionState
+deselect rowId state =
+    case state.mode of
+        NoSelect ->
+            state
+
+        _ ->
+            let
+                s = state
+            in
+            { s | selected = Set.remove rowId state.selected }
+
+
+{-| Toggle the selection of a row by ID. -}
+toggle : String -> SelectionState -> SelectionState
+toggle rowId state =
+    if isSelected rowId state then
+        deselect rowId state
+    else
+        select rowId state
+
+
+{-| Select all rows from the given ID list. In SingleSelect mode,
+selects only the first row. In NoSelect mode, this is a no-op.
+-}
+selectAll : List String -> SelectionState -> SelectionState
+selectAll allIds state =
+    case state.mode of
+        NoSelect ->
+            state
+
+        SingleSelect ->
+            case allIds of
+                [] ->
+                    state
+
+                first :: _ ->
+                    select first state
+
+        MultiSelect ->
+            let
+                s = state
+            in
+            { s | selected = Set.fromList allIds }
+
+
+{-| Deselect all rows. -}
+deselectAll : SelectionState -> SelectionState
+deselectAll state =
+    let
+        s = state
+    in
+    { s | selected = Set.empty, lastSelected = Nothing }
+
+
+{-| Range select: select all rows between the last selected row
+and the given row ID (inclusive). Requires the ordered list of all
+visible row IDs to determine the range. If there is no last selected
+row, behaves like a single select.
+-}
+rangeSelect : List String -> String -> SelectionState -> SelectionState
+rangeSelect allIds targetId state =
+    case state.mode of
+        NoSelect ->
+            state
+
+        SingleSelect ->
+            select targetId state
+
+        MultiSelect ->
+            case state.lastSelected of
+                Nothing ->
+                    select targetId state
+
+                Just lastId ->
+                    let
+                        rangeIds =
+                            extractRange allIds lastId targetId
+
+                        s = state
+                    in
+                    { s
+                        | selected = Set.union state.selected (Set.fromList rangeIds)
+                        , lastSelected = Just targetId
+                    }
+
+
+extractRange : List String -> String -> String -> List String
+extractRange allIds startId endId =
+    let
+        startIdx =
+            indexOf startId allIds 0
+
+        endIdx =
+            indexOf endId allIds 0
+
+        lo =
+            min startIdx endIdx
+
+        hi =
+            max startIdx endIdx
+    in
+    List.take (hi - lo + 1) (List.drop lo allIds)
+
+
+indexOf : String -> List String -> Int -> Int
+indexOf target ids idx =
+    case ids of
+        [] ->
+            idx
+
+        first :: rest ->
+            if first == target then
+                idx
+            else
+                indexOf target rest (idx + 1)

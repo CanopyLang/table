@@ -1,0 +1,334 @@
+module Test.Selection exposing (main, tests)
+
+
+import Basics exposing (..)
+import Expect
+import Set
+import Table.Selection exposing (SelectionMode(..), SelectionState)
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Table.Selection"
+        [ initTests
+        , selectTests
+        , deselectTests
+        , toggleTests
+        , selectAllTests
+        , deselectAllTests
+        , rangeSelectTests
+        , queryTests
+        , modeTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "initialSelection"
+        [ test "creates empty selection with MultiSelect" <|
+            \() ->
+                Table.Selection.selectedCount (Table.Selection.initialSelection MultiSelect)
+                    |> Expect.equal 0
+        , test "creates empty selection with SingleSelect" <|
+            \() ->
+                Table.Selection.isSomeSelected (Table.Selection.initialSelection SingleSelect)
+                    |> Expect.equal False
+        , test "creates empty selection with NoSelect" <|
+            \() ->
+                Table.Selection.selectedCount (Table.Selection.initialSelection NoSelect)
+                    |> Expect.equal 0
+        ]
+
+
+selectTests : Test
+selectTests =
+    describe "select"
+        [ test "selects a row in MultiSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal True
+        , test "allows multiple selections in MultiSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.select "row2"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 2
+        , test "replaces selection in SingleSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.select "row2"
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal False
+        , test "keeps new selection in SingleSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.select "row2"
+                    |> Table.Selection.isSelected "row2"
+                    |> Expect.equal True
+        , test "is no-op in NoSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection NoSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "sets lastSelected in MultiSelect" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.select "row3"
+                    |> Table.Selection.isSelected "row3"
+                    |> Expect.equal True
+        ]
+
+
+deselectTests : Test
+deselectTests =
+    describe "deselect"
+        [ test "deselects a selected row" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.deselect "row1"
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal False
+        , test "is no-op for unselected row" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.deselect "row2"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 1
+        , test "is no-op in NoSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection NoSelect
+                    |> Table.Selection.deselect "row1"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "works in SingleSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.deselect "a"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        ]
+
+
+toggleTests : Test
+toggleTests =
+    describe "toggle"
+        [ test "selects an unselected row" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.toggle "row1"
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal True
+        , test "deselects a selected row" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "row1"
+                    |> Table.Selection.toggle "row1"
+                    |> Table.Selection.isSelected "row1"
+                    |> Expect.equal False
+        , test "toggle in NoSelect remains empty" <|
+            \() ->
+                Table.Selection.initialSelection NoSelect
+                    |> Table.Selection.toggle "row1"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        ]
+
+
+selectAllTests : Test
+selectAllTests =
+    describe "selectAll"
+        [ test "selects all given IDs in MultiSelect" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.selectAll [ "a", "b", "c" ]
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 3
+        , test "selects only first in SingleSelect" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.selectAll [ "a", "b", "c" ]
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 1
+        , test "is no-op in NoSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection NoSelect
+                    |> Table.Selection.selectAll [ "a", "b", "c" ]
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "handles empty list in MultiSelect" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.selectAll []
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "handles empty list in SingleSelect" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.selectAll []
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        ]
+
+
+deselectAllTests : Test
+deselectAllTests =
+    describe "deselectAll"
+        [ test "removes all selections" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.selectAll [ "a", "b", "c" ]
+                    |> Table.Selection.deselectAll
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "clears isSomeSelected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.deselectAll
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal False
+        ]
+
+
+rangeSelectTests : Test
+rangeSelectTests =
+    describe "rangeSelect"
+        [ test "selects range between last selected and target" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "b"
+                    |> Table.Selection.rangeSelect [ "a", "b", "c", "d", "e" ] "d"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 3
+        , test "range includes both endpoints" <|
+            \() ->
+                let
+                    state =
+                        Table.Selection.initialSelection MultiSelect
+                            |> Table.Selection.select "b"
+                            |> Table.Selection.rangeSelect [ "a", "b", "c", "d", "e" ] "d"
+                in
+                ( Table.Selection.isSelected "b" state
+                , Table.Selection.isSelected "d" state
+                )
+                    |> Expect.equal ( True, True )
+        , test "includes middle elements" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "b"
+                    |> Table.Selection.rangeSelect [ "a", "b", "c", "d", "e" ] "d"
+                    |> Table.Selection.isSelected "c"
+                    |> Expect.equal True
+        , test "works in reverse direction" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "d"
+                    |> Table.Selection.rangeSelect [ "a", "b", "c", "d", "e" ] "b"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 3
+        , test "falls back to single select when no last selected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.rangeSelect [ "a", "b", "c" ] "b"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 1
+        , test "is no-op in NoSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection NoSelect
+                    |> Table.Selection.rangeSelect [ "a", "b", "c" ] "b"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 0
+        , test "falls back to single select in SingleSelect mode" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.rangeSelect [ "a", "b", "c" ] "c"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 1
+        , test "preserves existing selections outside range" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.select "b"
+                    |> Table.Selection.rangeSelect [ "a", "b", "c", "d", "e" ] "d"
+                    |> Table.Selection.isSelected "a"
+                    |> Expect.equal True
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "selectedIds returns the set of selected IDs" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.selectAll [ "x", "y" ]
+                    |> Table.Selection.selectedIds
+                    |> Set.toList
+                    |> List.sort
+                    |> Expect.equal [ "x", "y" ]
+        , test "isAllSelected true when all given IDs selected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.selectAll [ "a", "b" ]
+                    |> Table.Selection.isAllSelected [ "a", "b" ]
+                    |> Expect.equal True
+        , test "isAllSelected false when some IDs not selected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.isAllSelected [ "a", "b" ]
+                    |> Expect.equal False
+        , test "isAllSelected false for empty list" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.isAllSelected []
+                    |> Expect.equal False
+        , test "isSomeSelected true when at least one selected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal True
+        , test "isSomeSelected false when none selected" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.isSomeSelected
+                    |> Expect.equal False
+        ]
+
+
+modeTests : Test
+modeTests =
+    describe "mode-specific behavior"
+        [ test "SingleSelect selectedCount after select" <|
+            \() ->
+                Table.Selection.initialSelection SingleSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.selectedCount
+                    |> Expect.equal 1
+        , test "MultiSelect toggle off then on" <|
+            \() ->
+                Table.Selection.initialSelection MultiSelect
+                    |> Table.Selection.select "a"
+                    |> Table.Selection.toggle "a"
+                    |> Table.Selection.toggle "a"
+                    |> Table.Selection.isSelected "a"
+                    |> Expect.equal True
+        ]

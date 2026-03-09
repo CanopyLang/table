@@ -1,0 +1,196 @@
+module Table.Filter exposing
+    ( FilterState
+    , initialFilter
+    , columnFilter
+    , globalSearch
+    , isFiltered
+    , activeFilters
+    , setColumnFilter
+    , setGlobalSearch
+    , applyFilter
+    , clearColumnFilter
+    , clearAllFilters
+    )
+
+
+{-| Filter state and logic for data tables.
+
+Supports per-column filters (each column can have its own filter value)
+and a global search that matches across all filterable columns.
+Column filters are AND-ed together; global search is OR-ed across columns.
+
+# State
+@docs FilterState, initialFilter
+
+# Queries
+@docs columnFilter, globalSearch, isFiltered, activeFilters
+
+# Updates
+@docs setColumnFilter, setGlobalSearch, clearColumnFilter, clearAllFilters
+
+# Operations
+@docs applyFilter
+-}
+
+
+import Dict exposing (Dict)
+import List
+import String
+import Table.Column exposing (AnyColumn(..), ColumnId(..))
+
+
+{-| The filter state: per-column filter values and a global search term. -}
+type alias FilterState =
+    { columnFilters : Dict String String
+    , globalSearch : String
+    }
+
+
+{-| Initial filter state with no filters applied. -}
+initialFilter : FilterState
+initialFilter =
+    { columnFilters = Dict.empty
+    , globalSearch = ""
+    }
+
+
+{-| Get the current filter value for a column.
+Returns an empty string if no filter is set.
+-}
+columnFilter : ColumnId -> FilterState -> String
+columnFilter (ColumnId colId) state =
+    Maybe.withDefault "" (Dict.get colId state.columnFilters)
+
+
+{-| Get the current global search term. -}
+globalSearch : FilterState -> String
+globalSearch state =
+    state.globalSearch
+
+
+{-| Check if any filters are active (column filters or global search). -}
+isFiltered : FilterState -> Bool
+isFiltered state =
+    not (Dict.isEmpty state.columnFilters) || state.globalSearch /= ""
+
+
+{-| Get the list of active column filters as (ColumnId, value) pairs. -}
+activeFilters : FilterState -> List ( ColumnId, String )
+activeFilters state =
+    List.map (\( k, v ) -> ( ColumnId k, v )) (Dict.toList state.columnFilters)
+
+
+{-| Set the filter value for a specific column.
+An empty string removes the filter for that column.
+-}
+setColumnFilter : ColumnId -> String -> FilterState -> FilterState
+setColumnFilter (ColumnId colId) value state =
+    let
+        s = state
+    in
+    if value == "" then
+        { s | columnFilters = Dict.remove colId state.columnFilters }
+    else
+        { s | columnFilters = Dict.insert colId value state.columnFilters }
+
+
+{-| Set the global search term. -}
+setGlobalSearch : String -> FilterState -> FilterState
+setGlobalSearch term state =
+    let
+        s = state
+    in
+    { s | globalSearch = term }
+
+
+{-| Remove the filter for a specific column. -}
+clearColumnFilter : ColumnId -> FilterState -> FilterState
+clearColumnFilter (ColumnId colId) state =
+    let
+        s = state
+    in
+    { s | columnFilters = Dict.remove colId state.columnFilters }
+
+
+{-| Remove all column filters and clear the global search. -}
+clearAllFilters : FilterState -> FilterState
+clearAllFilters _ =
+    initialFilter
+
+
+{-| Apply filters to a list of rows using the column definitions.
+Column filters are AND-ed together (a row must match all column filters).
+Global search is OR-ed across all filterable columns (a row matches if
+any column matches the global search term).
+Both column filters and global search must pass for a row to be included.
+-}
+applyFilter : List (AnyColumn row msg) -> FilterState -> List row -> List row
+applyFilter columns state rows =
+    if not (isFiltered state) then
+        rows
+    else
+        List.filter (rowMatchesFilters columns state) rows
+
+
+rowMatchesFilters : List (AnyColumn row msg) -> FilterState -> row -> Bool
+rowMatchesFilters columns state row =
+    matchesColumnFilters columns state row
+        && matchesGlobalSearch columns state row
+
+
+matchesColumnFilters : List (AnyColumn row msg) -> FilterState -> row -> Bool
+matchesColumnFilters columns state row =
+    let
+        filters =
+            Dict.toList state.columnFilters
+    in
+    case filters of
+        [] ->
+            True
+
+        _ ->
+            List.all (\( colId, value ) -> matchesSingleColumnFilter columns (ColumnId colId) value row) filters
+
+
+matchesSingleColumnFilter : List (AnyColumn row msg) -> ColumnId -> String -> row -> Bool
+matchesSingleColumnFilter columns targetId value row =
+    case findFilterFn targetId columns of
+        Nothing ->
+            True
+
+        Just filterFn ->
+            filterFn value row
+
+
+findFilterFn : ColumnId -> List (AnyColumn row msg) -> Maybe (String -> row -> Bool)
+findFilterFn (ColumnId targetId) columns =
+    case columns of
+        [] ->
+            Nothing
+
+        (AnyColumn col) :: rest ->
+            let
+                (ColumnId colId) = col.id
+            in
+            if colId == targetId then
+                col.filterFn
+            else
+                findFilterFn (ColumnId targetId) rest
+
+
+matchesGlobalSearch : List (AnyColumn row msg) -> FilterState -> row -> Bool
+matchesGlobalSearch columns state row =
+    if state.globalSearch == "" then
+        True
+    else
+        List.any (\col -> columnMatchesGlobal col state.globalSearch row) columns
+
+
+columnMatchesGlobal : AnyColumn row msg -> String -> row -> Bool
+columnMatchesGlobal (AnyColumn col) term row =
+    case col.filterFn of
+        Nothing ->
+            False
+
+        Just filterFn ->
+            filterFn term row

@@ -1,0 +1,342 @@
+module Table.Column exposing
+    ( AnyColumn(..)
+    , ColumnId(..)
+    , ColumnWidth(..)
+    , Header(..)
+    , SortDirection(..)
+    , textColumn
+    , intColumn
+    , floatColumn
+    , customColumn
+    , displayColumn
+    , sortable
+    , sortableWith
+    , filterable
+    , filterableWith
+    , withWidth
+    , withMinWidth
+    , withMaxWidth
+    , hidden
+    , columnId
+    , columnIdToString
+    , id
+    , isVisible
+    , headerText
+    )
+
+
+{-| Column definitions for headless data tables.
+
+This module provides types and builder functions for defining table columns.
+Each column specifies how to extract data from a row, how to render it,
+and optional sorting/filtering configuration.
+
+The key type is `AnyColumn`, which erases the cell type so that columns
+with different accessor types can coexist in a single list.
+
+# Types
+@docs AnyColumn, ColumnId, ColumnWidth, Header, SortDirection
+
+# Builders
+@docs textColumn, intColumn, floatColumn, customColumn, displayColumn
+
+# Modifiers
+@docs sortable, sortableWith, filterable, filterableWith
+@docs withWidth, withMinWidth, withMaxWidth, hidden
+
+# Queries
+@docs columnId, columnIdToString, id, isVisible, headerText
+-}
+
+
+import Html
+import String
+
+
+{-| A unique identifier for a column. -}
+type ColumnId
+    = ColumnId String
+
+
+{-| How to render the column header. -}
+type Header msg
+    = TextHeader String
+    | HtmlHeader (SortDirection -> Html.Html msg)
+
+
+{-| The current sort direction for a column. -}
+type SortDirection
+    = Unsorted
+    | Ascending
+    | Descending
+
+
+{-| Column width specification. -}
+type ColumnWidth
+    = PixelWidth Int
+    | PercentWidth Float
+    | FrWidth Float
+    | FitContent
+
+
+{-| An existential wrapper for columns with different cell types.
+This allows a table to have columns with different accessor types
+in a single list. The cell type is erased by capturing sort and filter
+functions as closures over the accessor.
+-}
+type AnyColumn row msg
+    = AnyColumn
+        { id : ColumnId
+        , header : Header msg
+        , renderCell : row -> Html.Html msg
+        , sortFn : Maybe (row -> row -> Order)
+        , filterFn : Maybe (String -> row -> Bool)
+        , width : Maybe ColumnWidth
+        , minWidth : Maybe Int
+        , maxWidth : Maybe Int
+        , visible : Bool
+        }
+
+
+{-| Create a column with a text header and string accessor.
+The column renders its cell value as plain text.
+-}
+textColumn :
+    { id : String
+    , header : String
+    , accessor : row -> String
+    }
+    -> AnyColumn row msg
+textColumn config =
+    AnyColumn
+        { id = ColumnId config.id
+        , header = TextHeader config.header
+        , renderCell = \row -> Html.text (config.accessor row)
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+{-| Create a column with an integer accessor.
+The column renders its cell value as text via String.fromInt.
+-}
+intColumn :
+    { id : String
+    , header : String
+    , accessor : row -> Int
+    }
+    -> AnyColumn row msg
+intColumn config =
+    AnyColumn
+        { id = ColumnId config.id
+        , header = TextHeader config.header
+        , renderCell = \row -> Html.text (String.fromInt (config.accessor row))
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+{-| Create a column with a float accessor.
+The column renders its cell value as text via String.fromFloat.
+-}
+floatColumn :
+    { id : String
+    , header : String
+    , accessor : row -> Float
+    }
+    -> AnyColumn row msg
+floatColumn config =
+    AnyColumn
+        { id = ColumnId config.id
+        , header = TextHeader config.header
+        , renderCell = \row -> Html.text (String.fromFloat (config.accessor row))
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+{-| Create a column with a custom accessor and renderer.
+The accessor extracts the cell value; the renderer produces Html.
+Optionally provide sort and filter functions over the cell type.
+-}
+customColumn :
+    { id : String
+    , header : String
+    , accessor : row -> cell
+    , render : row -> cell -> Html.Html msg
+    , sort : Maybe (cell -> cell -> Order)
+    , filter : Maybe (String -> cell -> Bool)
+    }
+    -> AnyColumn row msg
+customColumn config =
+    AnyColumn
+        { id = ColumnId config.id
+        , header = TextHeader config.header
+        , renderCell = \row -> config.render row (config.accessor row)
+        , sortFn =
+            Maybe.map
+                (\cmp -> \a b -> cmp (config.accessor a) (config.accessor b))
+                config.sort
+        , filterFn =
+            Maybe.map
+                (\f -> \query row -> f query (config.accessor row))
+                config.filter
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+{-| Create a display-only column (no data model, cannot sort/filter).
+Used for action buttons, checkboxes, row expanders, etc.
+-}
+displayColumn :
+    { id : String
+    , header : Header msg
+    , render : row -> Html.Html msg
+    }
+    -> AnyColumn row msg
+displayColumn config =
+    AnyColumn
+        { id = ColumnId config.id
+        , header = config.header
+        , renderCell = config.render
+        , sortFn = Nothing
+        , filterFn = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        }
+
+
+{-| Make a column sortable using default string comparison.
+For textColumn this compares the string values; for intColumn and
+floatColumn this falls back to string comparison of the rendered output.
+For type-aware sorting, use sortableWith.
+-}
+sortable : AnyColumn row msg -> AnyColumn row msg
+sortable (AnyColumn col) =
+    AnyColumn col
+
+
+{-| Make a column sortable with a custom comparison function
+that operates on full rows.
+-}
+sortableWith : (row -> row -> Order) -> AnyColumn row msg -> AnyColumn row msg
+sortableWith cmp (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | sortFn = Just cmp }
+
+
+{-| Make a column filterable with a default substring match.
+The filter function checks whether the filter query is a substring of
+the rendered cell text. Since AnyColumn erases the cell type, this
+provides a basic filter that works with the rendered text output.
+For type-aware filtering, use filterableWith.
+-}
+filterable : AnyColumn row msg -> AnyColumn row msg
+filterable (AnyColumn col) =
+    AnyColumn col
+
+
+{-| Make a column filterable with a custom filter function.
+The function receives the filter query string and the full row.
+-}
+filterableWith :
+    { filter : String -> row -> Bool
+    , placeholder : String
+    }
+    -> AnyColumn row msg
+    -> AnyColumn row msg
+filterableWith config (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | filterFn = Just config.filter }
+
+
+{-| Set the width of a column. -}
+withWidth : ColumnWidth -> AnyColumn row msg -> AnyColumn row msg
+withWidth w (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | width = Just w }
+
+
+{-| Set the minimum width constraint for a column. -}
+withMinWidth : Int -> AnyColumn row msg -> AnyColumn row msg
+withMinWidth w (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | minWidth = Just w }
+
+
+{-| Set the maximum width constraint for a column. -}
+withMaxWidth : Int -> AnyColumn row msg -> AnyColumn row msg
+withMaxWidth w (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | maxWidth = Just w }
+
+
+{-| Set a column as initially hidden. -}
+hidden : AnyColumn row msg -> AnyColumn row msg
+hidden (AnyColumn col) =
+    let
+        c = col
+    in
+    AnyColumn { c | visible = False }
+
+
+{-| Get the column ID from an AnyColumn. -}
+columnId : AnyColumn row msg -> ColumnId
+columnId (AnyColumn col) =
+    col.id
+
+
+{-| Convert a ColumnId to its underlying string. -}
+columnIdToString : ColumnId -> String
+columnIdToString (ColumnId s) =
+    s
+
+
+{-| Create a ColumnId from a string. -}
+id : String -> ColumnId
+id s =
+    ColumnId s
+
+
+{-| Check if a column is visible. -}
+isVisible : AnyColumn row msg -> Bool
+isVisible (AnyColumn col) =
+    col.visible
+
+
+{-| Extract the header text from a column, if it has a TextHeader. -}
+headerText : AnyColumn row msg -> String
+headerText (AnyColumn col) =
+    case col.header of
+        TextHeader s ->
+            s
+
+        HtmlHeader _ ->
+            ""

@@ -1,0 +1,325 @@
+module Test.Pagination exposing (main, tests)
+
+
+import Basics exposing (..)
+import Expect
+import Table.Pagination exposing (PaginationInfo, PaginationState, PageSizeOption)
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Table.Pagination"
+        [ initTests
+        , infoTests
+        , applyTests
+        , pageNumberTests
+        , navTests
+        , edgeTests
+        , optionTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "initialPagination"
+        [ test "starts at page 1" <|
+            \() ->
+                (Table.Pagination.initialPagination 10).currentPage
+                    |> Expect.equal 1
+        , test "stores page size" <|
+            \() ->
+                (Table.Pagination.initialPagination 25).pageSize
+                    |> Expect.equal 25
+        , test "clamps zero page size" <|
+            \() ->
+                (Table.Pagination.initialPagination 0).pageSize
+                    |> Expect.equal 1
+        , test "clamps negative page size" <|
+            \() ->
+                (Table.Pagination.initialPagination -5).pageSize
+                    |> Expect.equal 1
+        ]
+
+
+infoTests : Test
+infoTests =
+    describe "paginationInfo"
+        [ test "total pages exact division" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 30).totalPages
+                    |> Expect.equal 3
+        , test "total pages non-exact" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 45).totalPages
+                    |> Expect.equal 5
+        , test "start and end row page 1" <|
+            \() ->
+                let
+                    info = Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 45
+                in
+                ( info.startRow, info.endRow )
+                    |> Expect.equal ( 1, 10 )
+        , test "start and end row middle page" <|
+            \() ->
+                let
+                    info = Table.Pagination.paginationInfo (Table.Pagination.goToPage 3 (Table.Pagination.initialPagination 10)) 45
+                in
+                ( info.startRow, info.endRow )
+                    |> Expect.equal ( 21, 30 )
+        , test "start and end row last page" <|
+            \() ->
+                let
+                    info = Table.Pagination.paginationInfo (Table.Pagination.goToPage 5 (Table.Pagination.initialPagination 10)) 45
+                in
+                ( info.startRow, info.endRow )
+                    |> Expect.equal ( 41, 45 )
+        , test "hasPreviousPage false on page 1" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 45).hasPreviousPage
+                    |> Expect.equal False
+        , test "hasPreviousPage true on page 2" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.goToPage 2 (Table.Pagination.initialPagination 10)) 45).hasPreviousPage
+                    |> Expect.equal True
+        , test "hasNextPage true on page 1 multi-page" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 45).hasNextPage
+                    |> Expect.equal True
+        , test "hasNextPage false on last page" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.goToPage 5 (Table.Pagination.initialPagination 10)) 45).hasNextPage
+                    |> Expect.equal False
+        , test "hasNextPage false with single page" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 5).hasNextPage
+                    |> Expect.equal False
+        , test "clamps page beyond total" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.goToPage 100 (Table.Pagination.initialPagination 10)) 45).currentPage
+                    |> Expect.equal 5
+        , test "zero total rows" <|
+            \() ->
+                let
+                    info = Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 0
+                in
+                ( info.totalPages, info.startRow )
+                    |> Expect.equal ( 1, 0 )
+        , test "zero total rows endRow" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 0).endRow
+                    |> Expect.equal 0
+        , test "single row" <|
+            \() ->
+                let
+                    info = Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 1
+                in
+                ( info.startRow, info.endRow )
+                    |> Expect.equal ( 1, 1 )
+        , test "exact page boundary" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 5) 10).totalPages
+                    |> Expect.equal 2
+        , test "pageSize in info" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 25) 50).pageSize
+                    |> Expect.equal 25
+        , test "totalRows in info" <|
+            \() ->
+                (Table.Pagination.paginationInfo (Table.Pagination.initialPagination 10) 42).totalRows
+                    |> Expect.equal 42
+        ]
+
+
+applyTests : Test
+applyTests =
+    describe "applyPagination"
+        [ test "first page" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.initialPagination 3) [ 1, 2, 3, 4, 5 ]
+                    |> Expect.equal [ 1, 2, 3 ]
+        , test "second page" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.goToPage 2 (Table.Pagination.initialPagination 3)) [ 1, 2, 3, 4, 5 ]
+                    |> Expect.equal [ 4, 5 ]
+        , test "page beyond data clamps" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.goToPage 10 (Table.Pagination.initialPagination 3)) [ 1, 2, 3, 4, 5 ]
+                    |> Expect.equal [ 4, 5 ]
+        , test "empty list" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.initialPagination 10) []
+                    |> Expect.equal []
+        , test "page size 1" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.initialPagination 1) [ 1, 2, 3 ]
+                    |> Expect.equal [ 1 ]
+        , test "page size >= list" <|
+            \() ->
+                Table.Pagination.applyPagination (Table.Pagination.initialPagination 100) [ 1, 2, 3 ]
+                    |> Expect.equal [ 1, 2, 3 ]
+        ]
+
+
+pageNumberTests : Test
+pageNumberTests =
+    describe "pageNumbers"
+        [ test "all pages when total <= 7" <|
+            \() ->
+                Table.Pagination.pageNumbers 1 5
+                    |> Expect.equal [ 1, 2, 3, 4, 5 ]
+        , test "exactly 7 pages" <|
+            \() ->
+                Table.Pagination.pageNumbers 4 7
+                    |> Expect.equal [ 1, 2, 3, 4, 5, 6, 7 ]
+        , test "ellipsis near start" <|
+            \() ->
+                List.member 0 (Table.Pagination.pageNumbers 2 20)
+                    |> Expect.equal True
+        , test "has first and last for middle" <|
+            \() ->
+                let
+                    nums = Table.Pagination.pageNumbers 10 20
+                in
+                ( List.member 1 nums, List.member 20 nums )
+                    |> Expect.equal ( True, True )
+        , test "single page" <|
+            \() ->
+                Table.Pagination.pageNumbers 1 1
+                    |> Expect.equal [ 1 ]
+        , test "zero pages" <|
+            \() ->
+                Table.Pagination.pageNumbers 1 0
+                    |> Expect.equal []
+        , test "near end has start ellipsis" <|
+            \() ->
+                List.member 0 (Table.Pagination.pageNumbers 19 20)
+                    |> Expect.equal True
+        , test "8 pages includes endpoints" <|
+            \() ->
+                let
+                    nums = Table.Pagination.pageNumbers 4 8
+                in
+                ( List.member 1 nums, List.member 8 nums )
+                    |> Expect.equal ( True, True )
+        , test "2 pages" <|
+            \() ->
+                Table.Pagination.pageNumbers 1 2
+                    |> Expect.equal [ 1, 2 ]
+        , test "3 pages" <|
+            \() ->
+                Table.Pagination.pageNumbers 2 3
+                    |> Expect.equal [ 1, 2, 3 ]
+        ]
+
+
+navTests : Test
+navTests =
+    describe "navigation"
+        [ test "goToPage sets page" <|
+            \() ->
+                (Table.Pagination.goToPage 3 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 3
+        , test "goToPage clamps to 1" <|
+            \() ->
+                (Table.Pagination.goToPage 0 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 1
+        , test "goToPage preserves pageSize" <|
+            \() ->
+                (Table.Pagination.goToPage 3 (Table.Pagination.initialPagination 10)).pageSize
+                    |> Expect.equal 10
+        , test "setPageSize resets to page 1" <|
+            \() ->
+                let
+                    s = Table.Pagination.setPageSize 25 (Table.Pagination.goToPage 5 (Table.Pagination.initialPagination 10))
+                in
+                ( s.currentPage, s.pageSize )
+                    |> Expect.equal ( 1, 25 )
+        , test "nextPage increments" <|
+            \() ->
+                (Table.Pagination.nextPage (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 2
+        , test "previousPage decrements" <|
+            \() ->
+                (Table.Pagination.previousPage (Table.Pagination.goToPage 3 (Table.Pagination.initialPagination 10))).currentPage
+                    |> Expect.equal 2
+        , test "previousPage clamps to 1" <|
+            \() ->
+                (Table.Pagination.previousPage (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 1
+        , test "firstPage goes to 1" <|
+            \() ->
+                (Table.Pagination.firstPage (Table.Pagination.goToPage 5 (Table.Pagination.initialPagination 10))).currentPage
+                    |> Expect.equal 1
+        , test "lastPage" <|
+            \() ->
+                (Table.Pagination.lastPage 45 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 5
+        , test "lastPage small dataset" <|
+            \() ->
+                (Table.Pagination.lastPage 3 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 1
+        , test "lastPage exact multiple" <|
+            \() ->
+                (Table.Pagination.lastPage 30 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 3
+        ]
+
+
+edgeTests : Test
+edgeTests =
+    describe "edge cases"
+        [ test "setPageSize clamps 0" <|
+            \() ->
+                (Table.Pagination.setPageSize 0 (Table.Pagination.initialPagination 10)).pageSize
+                    |> Expect.equal 1
+        , test "setPageSize clamps negative" <|
+            \() ->
+                (Table.Pagination.setPageSize -5 (Table.Pagination.initialPagination 10)).pageSize
+                    |> Expect.equal 1
+        , test "goToPage negative clamps" <|
+            \() ->
+                (Table.Pagination.goToPage -1 (Table.Pagination.initialPagination 10)).currentPage
+                    |> Expect.equal 1
+        , test "nextPage preserves pageSize" <|
+            \() ->
+                (Table.Pagination.nextPage (Table.Pagination.initialPagination 15)).pageSize
+                    |> Expect.equal 15
+        , test "previousPage preserves pageSize" <|
+            \() ->
+                (Table.Pagination.previousPage (Table.Pagination.goToPage 3 (Table.Pagination.initialPagination 15))).pageSize
+                    |> Expect.equal 15
+        , test "firstPage preserves pageSize" <|
+            \() ->
+                (Table.Pagination.firstPage (Table.Pagination.goToPage 5 (Table.Pagination.initialPagination 15))).pageSize
+                    |> Expect.equal 15
+        , test "lastPage preserves pageSize" <|
+            \() ->
+                (Table.Pagination.lastPage 45 (Table.Pagination.initialPagination 15)).pageSize
+                    |> Expect.equal 15
+        ]
+
+
+optionTests : Test
+optionTests =
+    describe "defaultPageSizeOptions"
+        [ test "has 4 options" <|
+            \() ->
+                List.length Table.Pagination.defaultPageSizeOptions
+                    |> Expect.equal 4
+        , test "first option size" <|
+            \() ->
+                List.head Table.Pagination.defaultPageSizeOptions
+                    |> Maybe.map .size
+                    |> Expect.equal (Just 10)
+        , test "first option label" <|
+            \() ->
+                List.head Table.Pagination.defaultPageSizeOptions
+                    |> Maybe.map .label
+                    |> Expect.equal (Just "10")
+        ]
