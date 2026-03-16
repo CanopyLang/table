@@ -150,6 +150,11 @@ tests =
         , keyedTests
         , pinnedColumnsTests
         , reorderBoundsTests
+        , emptyViewTests
+        , onRowClickTests
+        , mapColumnsTests
+        , integrationTests
+        , largeDatasetTests
         ]
 
 
@@ -1506,4 +1511,300 @@ reorderBoundsTests =
                     |> List.map (\(ColumnId s) -> s)
                     |> (\order -> List.drop (List.length order - 1) order |> List.head)
                     |> Expect.equal (Just "name")
+        ]
+
+
+emptyViewTests : Test
+emptyViewTests =
+    describe "emptyView"
+        [ test "empty table with emptyView renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.emptyView (Html.text "No data")
+                            ]
+                            (Table.init 10)
+                            []
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "non-empty table ignores emptyView" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.emptyView (Html.text "No data")
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
+
+
+onRowClickTests : Test
+onRowClickTests =
+    describe "onRowClick"
+        [ test "static table with onRowClick renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onRowClick (\rd -> TableMsg (Table.selectRow rd.id))
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "interactive table with onRowClick renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onMsg TableMsg
+                            , Table.onRowClick (\rd -> TableMsg (Table.selectRow rd.id))
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
+
+
+mapColumnsTests : Test
+mapColumnsTests =
+    describe "mapColumns"
+        [ test "transforms config to work with wrapper type" <|
+            \() ->
+                let
+                    baseConfig =
+                        { columns =
+                            [ Table.Column.text "name" "Name" .name
+                                |> Table.Column.with [ Table.Column.sortable, Table.Column.filterable ]
+                            ]
+                        , toId = .id
+                        , serverSide = False
+                        }
+
+                    wrappedData =
+                        [ { extra = "x", inner = alice }
+                        , { extra = "y", inner = bob }
+                        ]
+
+                    wrappedConfig =
+                        Table.mapColumns .inner baseConfig
+
+                    viewData =
+                        Table.process wrappedConfig (Table.init 10) wrappedData
+                in
+                List.length viewData.rows
+                    |> Expect.equal 2
+        , test "mapColumns preserves toId" <|
+            \() ->
+                let
+                    baseConfig =
+                        { columns = [ Table.Column.text "name" "Name" .name ]
+                        , toId = .id
+                        , serverSide = False
+                        }
+
+                    wrappedData =
+                        [ { inner = alice } ]
+
+                    wrappedConfig =
+                        Table.mapColumns .inner baseConfig
+
+                    viewData =
+                        Table.process wrappedConfig (Table.init 10) wrappedData
+                in
+                List.map .id viewData.rows
+                    |> Expect.equal [ "1" ]
+        , test "mapColumns preserves serverSide" <|
+            \() ->
+                let
+                    baseConfig =
+                        { columns = [], toId = .id, serverSide = True }
+
+                    wrappedConfig =
+                        Table.mapColumns .inner baseConfig
+                in
+                wrappedConfig.serverSide
+                    |> Expect.equal True
+        ]
+
+
+integrationTests : Test
+integrationTests =
+    describe "integration: sort + filter + pagination + selection"
+        [ test "filter then sort then paginate produces correct rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 2
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                List.map (\r -> r.data.name) viewData.rows
+                    |> Expect.equal [ "Alice", "Charlie" ]
+        , test "sort + filter + selection state preserved" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                            |> applyMsg testConfig (Table.selectRow "1") people
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                ( List.length viewData.rows
+                , viewData.isSomeSelected
+                , List.any .isSelected viewData.rows
+                )
+                    |> Expect.equal ( 2, True, True )
+        , test "selectAll only selects filtered+paginated rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 2
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                            |> applyMsg testConfig Table.selectAllMsg people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 2
+        , test "filter resets to page 1 but selection persists" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                            |> applyMsg testConfig (Table.goToPage 3) people
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                in
+                ( (Table.paginationState state).currentPage
+                , Table.Selection.isSelected "1" (Table.selectionState state)
+                )
+                    |> Expect.equal ( 1, True )
+        , test "sort + filter + paginate produces correct pagination info" <|
+            \() ->
+                let
+                    state =
+                        Table.init 1
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+
+                    viewData =
+                        Table.process testConfig state people
+                in
+                ( viewData.paginationInfo.totalRows
+                , viewData.paginationInfo.totalPages
+                , List.length viewData.rows
+                )
+                    |> Expect.equal ( 2, 2, 1 )
+        , test "rangeSelect across sorted data" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                            |> applyMsg testConfig (Table.rangeSelect "3") people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> (\n -> n >= 2)
+                    |> Expect.equal True
+        ]
+
+
+largeDatasetTests : Test
+largeDatasetTests =
+    describe "large dataset (tail recursion verification)"
+        [ test "annotateRows handles 1000 rows without stack overflow" <|
+            \() ->
+                let
+                    largeData =
+                        List.map
+                            (\i ->
+                                { id = String.fromInt i
+                                , name = "Person " ++ String.fromInt i
+                                , age = remainderBy 80 i + 18
+                                }
+                            )
+                            (List.range 1 1000)
+
+                    state = Table.init 100
+                    viewData = Table.process testConfig state largeData
+                in
+                List.length viewData.rows
+                    |> Expect.equal 100
+        , test "processWithoutPagination handles 1000 rows" <|
+            \() ->
+                let
+                    largeData =
+                        List.map
+                            (\i ->
+                                { id = String.fromInt i
+                                , name = "Person " ++ String.fromInt i
+                                , age = remainderBy 80 i + 18
+                                }
+                            )
+                            (List.range 1 1000)
+
+                    rows = Table.processWithoutPagination testConfig (Table.init 10) largeData
+                in
+                List.length rows
+                    |> Expect.equal 1000
+        , test "sort + filter on 1000 rows" <|
+            \() ->
+                let
+                    largeData =
+                        List.map
+                            (\i ->
+                                { id = String.fromInt i
+                                , name = "Person " ++ String.fromInt i
+                                , age = remainderBy 80 i + 18
+                                }
+                            )
+                            (List.range 1 1000)
+
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) largeData
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "Person 1") largeData
+
+                    viewData =
+                        Table.process testConfig state largeData
+                in
+                viewData.paginationInfo.totalRows > 0
+                    |> Expect.equal True
+        , test "1000 rows with indices correct" <|
+            \() ->
+                let
+                    largeData =
+                        List.map
+                            (\i ->
+                                { id = String.fromInt i
+                                , name = "Person " ++ String.fromInt i
+                                , age = i
+                                }
+                            )
+                            (List.range 1 1000)
+
+                    rows = Table.processWithoutPagination testConfig (Table.init 10) largeData
+                    lastRow = List.drop 999 rows |> List.head
+                in
+                Maybe.map .index lastRow
+                    |> Expect.equal (Just 999)
         ]

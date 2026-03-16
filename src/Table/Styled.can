@@ -1,0 +1,283 @@
+module Table.Styled exposing
+    ( Theme
+    , defaultTheme
+    , darkTheme
+    , styledTable
+    , styledHeaderRow
+    , styledHeaderCell
+    , styledBody
+    , styledRow
+    , styledCell
+    , withTheme
+    )
+
+
+{-| Pre-styled table renderers using canopy/css.
+
+This module provides drop-in styled renderers for the headless Table
+builder. Apply them via SimpleAttributes to get a professional-looking
+table without writing any CSS.
+
+    Table.simple "users" .id
+        (Table.Styled.withTheme Table.Styled.defaultTheme
+            ++ [ Table.columns [ nameCol, ageCol ]
+               , Table.onMsg TableMsg
+               ]
+        )
+        model.tableState
+        model.users
+
+Or apply individual renderers for partial customization:
+
+    Table.simple "users" .id
+        [ Table.columns [ nameCol, ageCol ]
+        , Table.Styled.styledTable Table.Styled.defaultTheme
+        , Table.Styled.styledRow Table.Styled.defaultTheme
+        , Table.renderHeaderCell myCustomHeaderCell
+        ]
+        model.tableState
+        model.users
+
+# Theme
+@docs Theme, defaultTheme, darkTheme
+
+# Styled Renderers
+@docs styledTable, styledHeaderRow, styledHeaderCell, styledBody, styledRow, styledCell
+
+# Convenience
+@docs withTheme
+-}
+
+
+import Css
+import Html
+import String
+import Table
+import Table.Column exposing (Column, SortDirection(..))
+
+
+{-| Theme configuration for styled table rendering. Controls colors,
+spacing, borders, and typography. All values are CSS strings so you
+can use any valid CSS value (hex colors, rgb(), css variables, etc.).
+-}
+type alias Theme =
+    { borderColor : String
+    , headerBg : String
+    , headerColor : String
+    , headerFontWeight : String
+    , rowBg : String
+    , rowAltBg : String
+    , rowHoverBg : String
+    , rowSelectedBg : String
+    , cellPaddingX : String
+    , cellPaddingY : String
+    , fontSize : String
+    , fontFamily : String
+    , sortIndicatorAsc : String
+    , sortIndicatorDesc : String
+    , emptyColor : String
+    }
+
+
+{-| A clean, neutral light theme suitable for most applications. -}
+defaultTheme : Theme
+defaultTheme =
+    { borderColor = "#e2e8f0"
+    , headerBg = "#f8fafc"
+    , headerColor = "#334155"
+    , headerFontWeight = "600"
+    , rowBg = "#ffffff"
+    , rowAltBg = "#f8fafc"
+    , rowHoverBg = "#f1f5f9"
+    , rowSelectedBg = "#eff6ff"
+    , cellPaddingX = "12px"
+    , cellPaddingY = "10px"
+    , fontSize = "14px"
+    , fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    , sortIndicatorAsc = " ↑"
+    , sortIndicatorDesc = " ↓"
+    , emptyColor = "#94a3b8"
+    }
+
+
+{-| A dark theme for dark-mode UIs. -}
+darkTheme : Theme
+darkTheme =
+    { borderColor = "#334155"
+    , headerBg = "#1e293b"
+    , headerColor = "#e2e8f0"
+    , headerFontWeight = "600"
+    , rowBg = "#0f172a"
+    , rowAltBg = "#1e293b"
+    , rowHoverBg = "#334155"
+    , rowSelectedBg = "#1e3a5f"
+    , cellPaddingX = "12px"
+    , cellPaddingY = "10px"
+    , fontSize = "14px"
+    , fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    , sortIndicatorAsc = " ↑"
+    , sortIndicatorDesc = " ↓"
+    , emptyColor = "#64748b"
+    }
+
+
+{-| Apply all styled renderers at once. This is the simplest way to
+get a fully-styled table. Returns a list of SimpleAttributes that
+should be concatenated with your other attributes:
+
+    Table.simple "users" .id
+        (Table.Styled.withTheme Table.Styled.defaultTheme
+            ++ [ Table.columns cols, Table.onMsg Msg ]
+        )
+        state data
+-}
+withTheme : Theme -> List (Table.SimpleAttribute row msg)
+withTheme theme =
+    [ styledTable theme
+    , styledHeaderRow theme
+    , styledHeaderCell theme
+    , styledBody theme
+    , styledRow theme
+    , styledCell theme
+    ]
+
+
+{-| Styled table element with border-collapse, font settings, and full width. -}
+styledTable : Theme -> Table.SimpleAttribute row msg
+styledTable theme =
+    Table.renderTable
+        (\attrs children ->
+            Html.table
+                (Css.css
+                    [ Css.property "width" "100%"
+                    , Css.property "border-collapse" "collapse"
+                    , Css.property "font-size" theme.fontSize
+                    , Css.property "font-family" theme.fontFamily
+                    , Css.property "border" ("1px solid " ++ theme.borderColor)
+                    , Css.property "table-layout" "fixed"
+                    ]
+                    :: attrs
+                )
+                children
+        )
+
+
+{-| Styled header row with background color. -}
+styledHeaderRow : Theme -> Table.SimpleAttribute row msg
+styledHeaderRow theme =
+    Table.renderHeaderRow
+        (\attrs children ->
+            Html.tr
+                (Css.css
+                    [ Css.property "background-color" theme.headerBg
+                    ]
+                    :: attrs
+                )
+                children
+        )
+
+
+{-| Styled header cell with sort direction indicator.
+Shows ↑ for ascending, ↓ for descending, appended to header text.
+-}
+styledHeaderCell : Theme -> Table.SimpleAttribute row msg
+styledHeaderCell theme =
+    Table.renderHeaderCell
+        (\col sortInfo attrs ->
+            let
+                headerText =
+                    Table.Column.headerText col
+
+                sortIndicator =
+                    case sortInfo.sortDirection of
+                        Ascending -> theme.sortIndicatorAsc
+                        Descending -> theme.sortIndicatorDesc
+                        Unsorted -> ""
+
+                isSortable =
+                    Table.Column.getSortFn col /= Nothing
+
+                cursorStyle =
+                    if isSortable then
+                        Css.property "cursor" "pointer"
+                    else
+                        Css.property "cursor" "default"
+            in
+            Html.th
+                (Css.css
+                    [ Css.property "padding" (theme.cellPaddingY ++ " " ++ theme.cellPaddingX)
+                    , Css.property "text-align" "left"
+                    , Css.property "color" theme.headerColor
+                    , Css.property "font-weight" theme.headerFontWeight
+                    , Css.property "border-bottom" ("2px solid " ++ theme.borderColor)
+                    , Css.property "user-select" "none"
+                    , Css.property "white-space" "nowrap"
+                    , cursorStyle
+                    ]
+                    :: attrs
+                )
+                [ Html.text (headerText ++ sortIndicator) ]
+        )
+
+
+{-| Styled tbody element. -}
+styledBody : Theme -> Table.SimpleAttribute row msg
+styledBody _ =
+    Table.renderBody (\attrs children -> Html.tbody attrs children)
+
+
+{-| Styled row with alternating backgrounds, hover effect, and
+selected state highlighting.
+-}
+styledRow : Theme -> Table.SimpleAttribute row msg
+styledRow theme =
+    Table.renderRow
+        (\rd attrs children ->
+            let
+                bgColor =
+                    if rd.isSelected then
+                        theme.rowSelectedBg
+                    else if remainderBy 2 rd.index == 1 then
+                        theme.rowAltBg
+                    else
+                        theme.rowBg
+            in
+            Html.tr
+                (Css.css
+                    [ Css.property "background-color" bgColor
+                    , Css.property "border-bottom" ("1px solid " ++ theme.borderColor)
+                    , Css.hover
+                        [ Css.property "background-color" theme.rowHoverBg
+                        ]
+                    ]
+                    :: attrs
+                )
+                children
+        )
+
+
+{-| Styled cell with padding and text overflow handling. -}
+styledCell : Theme -> Table.SimpleAttribute row msg
+styledCell theme =
+    Table.renderCell
+        (\rd col attrs ->
+            let
+                cellContent =
+                    case Table.Column.getRenderCell col of
+                        Just render ->
+                            Html.text (render rd.data)
+
+                        Nothing ->
+                            Html.text ""
+            in
+            Html.td
+                (Css.css
+                    [ Css.property "padding" (theme.cellPaddingY ++ " " ++ theme.cellPaddingX)
+                    , Css.property "text-overflow" "ellipsis"
+                    , Css.property "overflow" "hidden"
+                    , Css.property "white-space" "nowrap"
+                    ]
+                    :: attrs
+                )
+                [ cellContent ]
+        )

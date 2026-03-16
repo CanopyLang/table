@@ -60,10 +60,13 @@ module Table exposing
     , renderBody
     , renderRow
     , renderCell
+    , emptyView
+    , onRowClick
     , ariaSortAttrs
     , selectedRows
     , isSortedBy
     , visibleColumnCount
+    , mapColumns
     )
 
 
@@ -109,14 +112,14 @@ and belongs in Model.
 # Simple Builder
 @docs SimpleAttribute, simple
 @docs columns, toId, onMsg, paginated, selectable, searchable, expandable
-@docs serverSide, pageSizeOptions, toRowAttrs, keyed
+@docs serverSide, pageSizeOptions, toRowAttrs, keyed, emptyView, onRowClick
 @docs renderTable, renderHeaderRow, renderHeaderCell, renderBody, renderRow, renderCell
 
 # Accessibility
 @docs ariaSortAttrs
 
 # Convenience
-@docs selectedRows, isSortedBy, visibleColumnCount
+@docs selectedRows, isSortedBy, visibleColumnCount, mapColumns
 -}
 
 
@@ -842,6 +845,21 @@ visibleColumnCount config (State s) =
     List.length (getVisibleColumnIds config s)
 
 
+{-| Transform a Config to work with a different row type. Provide an
+extraction function to convert the new type to the original, and all
+columns and the toId function will be adapted.
+
+    entityConfig =
+        Table.mapColumns .data userConfig
+-}
+mapColumns : (b -> a) -> Config a -> Config b
+mapColumns f config =
+    { columns = List.map (Table.Column.contramap f) config.columns
+    , toId = \b -> config.toId (f b)
+    , serverSide = config.serverSide
+    }
+
+
 -- SIMPLE BUILDER API
 
 
@@ -863,6 +881,8 @@ type alias TableBuilder row msg =
     , builderPageSizeOptions : List PageSizeOption
     , builderToRowAttrs : Maybe (RowData row -> List (Html.Attribute msg))
     , builderKeyed : Bool
+    , builderEmptyView : Maybe (Html.Html msg)
+    , builderOnRowClick : Maybe (RowData row -> msg)
     , builderRenderTable : Maybe (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
     , builderRenderHeaderRow : Maybe (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
     , builderRenderHeaderCell : Maybe (Column row -> { sortDirection : SortDirection } -> List (Html.Attribute msg) -> Html.Html msg)
@@ -907,6 +927,8 @@ simple tableId toIdFn attrs (State s) rows =
             , builderPageSizeOptions = Table.Pagination.defaultPageSizeOptions
             , builderToRowAttrs = Nothing
             , builderKeyed = False
+            , builderEmptyView = Nothing
+            , builderOnRowClick = Nothing
             , builderRenderTable = Nothing
             , builderRenderHeaderRow = Nothing
             , builderRenderHeaderCell = Nothing
@@ -1078,8 +1100,18 @@ makeRowRenderer builder rowArray toMsg rowIdx ariaAttrs cells =
                 Nothing ->
                     []
 
+        clickAttrs =
+            case builder.builderOnRowClick of
+                Just handler ->
+                    case Array.get rowIdx rowArray of
+                        Just rd -> [ Html.Events.onClick (handler rd) ]
+                        Nothing -> []
+
+                Nothing ->
+                    []
+
         allAttrs =
-            ariaAttrs ++ selectionAttrs ++ userRowAttrs
+            ariaAttrs ++ selectionAttrs ++ userRowAttrs ++ clickAttrs
     in
     case builder.builderRenderRow of
         Just userRenderer ->
@@ -1205,7 +1237,14 @@ renderStaticTable builder config viewData (State s) rowArray colArray totalRowCo
                     (List.range 0 (List.length viewData.rows - 1))
 
         renderedBody =
-            if builder.builderKeyed then
+            if List.isEmpty viewData.rows then
+                case builder.builderEmptyView of
+                    Just emptyHtml ->
+                        bodyRenderer [] [ Html.tr [] [ Html.td [ Html.Attributes.attribute "colspan" (String.fromInt visibleColCount) ] [ emptyHtml ] ] ]
+
+                    Nothing ->
+                        bodyRenderer [] []
+            else if builder.builderKeyed then
                 renderKeyedBody builder s rowArray colArray visibleCols viewData bodyRenderer
             else
                 bodyRenderer [] bodyContent
@@ -1244,12 +1283,23 @@ renderStaticRow builder s rowArray colArray visibleCols rowIdx =
                 Nothing ->
                     []
 
+        clickAttrs =
+            case builder.builderOnRowClick of
+                Just handler ->
+                    case Array.get rowIdx rowArray of
+                        Just rd -> [ Html.Events.onClick (handler rd) ]
+                        Nothing -> []
+
+                Nothing ->
+                    []
+
         rowAttrs =
             [ Html.Attributes.attribute "role" "row"
             , Html.Attributes.attribute "aria-rowindex" (String.fromInt (rowIdx + 1))
             ]
             ++ selectionAttrs
             ++ userRowAttrs
+            ++ clickAttrs
 
         cells =
             List.indexedMap
@@ -1409,6 +1459,26 @@ row nodes during sorting instead of rebuilding them.
 keyed : SimpleAttribute row msg
 keyed =
     SimpleAttribute (\b -> { b | builderKeyed = True })
+
+
+{-| Show custom content when the table has no rows. Without this,
+an empty table renders an empty `<tbody>`.
+
+    Table.emptyView (Html.p [] [ Html.text "No results found." ])
+-}
+emptyView : Html.Html msg -> SimpleAttribute row msg
+emptyView html =
+    SimpleAttribute (\b -> { b | builderEmptyView = Just html })
+
+
+{-| Add a click handler for row clicks. The handler receives the
+full RowData for the clicked row.
+
+    Table.onRowClick (\rd -> RowClicked rd.id)
+-}
+onRowClick : (RowData row -> msg) -> SimpleAttribute row msg
+onRowClick handler =
+    SimpleAttribute (\b -> { b | builderOnRowClick = Just handler })
 
 
 {-| Override the table element renderer. -}

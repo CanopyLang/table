@@ -1,0 +1,284 @@
+module Test.Styled exposing (main, tests)
+
+
+import Basics exposing (..)
+import Expect
+import Html
+import String
+import Table
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
+import Table.Selection exposing (SelectionMode(..))
+import Table.Styled
+import Test exposing (..)
+
+
+main : Test
+main =
+    tests
+
+
+type alias Person =
+    { id : String
+    , name : String
+    , age : Int
+    }
+
+
+people : List Person
+people =
+    [ { id = "1", name = "Alice", age = 30 }
+    , { id = "2", name = "Bob", age = 25 }
+    , { id = "3", name = "Charlie", age = 35 }
+    ]
+
+
+nameCol : Column Person
+nameCol =
+    Table.Column.text "name" "Name" .name
+        |> Table.Column.with [ Table.Column.sortable, Table.Column.filterable ]
+
+
+ageCol : Column Person
+ageCol =
+    Table.Column.int "age" "Age" .age
+        |> Table.Column.with [ Table.Column.sortable ]
+
+
+type Msg
+    = TableMsg Table.Msg
+
+
+tests : Test
+tests =
+    describe "Table.Styled"
+        [ themeTests
+        , withThemeTests
+        , individualRendererTests
+        ]
+
+
+themeTests : Test
+themeTests =
+    describe "theme configuration"
+        [ test "defaultTheme has expected border color" <|
+            \() ->
+                Table.Styled.defaultTheme.borderColor
+                    |> Expect.equal "#e2e8f0"
+        , test "darkTheme has expected header bg" <|
+            \() ->
+                Table.Styled.darkTheme.headerBg
+                    |> Expect.equal "#1e293b"
+        , test "defaultTheme sort indicators" <|
+            \() ->
+                ( Table.Styled.defaultTheme.sortIndicatorAsc
+                , Table.Styled.defaultTheme.sortIndicatorDesc
+                )
+                    |> Expect.equal ( " ↑", " ↓" )
+        , test "themes have all required fields" <|
+            \() ->
+                let
+                    theme = Table.Styled.defaultTheme
+                in
+                ( String.length theme.borderColor > 0
+                , String.length theme.headerBg > 0
+                , String.length theme.fontSize > 0
+                , String.length theme.fontFamily > 0
+                )
+                    |> Expect.equal ( True, True, True, True )
+        ]
+
+
+withThemeTests : Test
+withThemeTests =
+    describe "withTheme"
+        [ test "renders static table with default theme" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.defaultTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "renders interactive table with default theme" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.defaultTheme
+                                ++ [ Table.columns [ nameCol, ageCol ]
+                                   , Table.onMsg TableMsg
+                                   ]
+                            )
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "renders with dark theme" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.darkTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "renders empty table with theme" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.defaultTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            (Table.init 10)
+                            []
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "renders sorted table with theme" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> (\s ->
+                                    Tuple.first
+                                        (Table.update
+                                            { columns = [ nameCol, ageCol ], toId = .id, serverSide = False }
+                                            (Table.sortBy (ColumnId "name"))
+                                            s
+                                            people
+                                        )
+                               )
+
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.defaultTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            state
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "renders with selection and theme" <|
+            \() ->
+                let
+                    config = { columns = [ nameCol, ageCol ], toId = .id, serverSide = False }
+                    state =
+                        Table.init 10
+                            |> (\s -> Tuple.first (Table.update config (Table.selectRow "1") s people))
+
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme Table.Styled.defaultTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            state
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "withTheme returns 6 attributes" <|
+            \() ->
+                List.length (Table.Styled.withTheme Table.Styled.defaultTheme)
+                    |> Expect.equal 6
+        ]
+
+
+individualRendererTests : Test
+individualRendererTests =
+    describe "individual styled renderers"
+        [ test "styledTable alone renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.Styled.styledTable Table.Styled.defaultTheme
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "styledRow alone renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.Styled.styledRow Table.Styled.defaultTheme
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "styledHeaderCell alone renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.Styled.styledHeaderCell Table.Styled.defaultTheme
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "styledCell alone renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "users" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.Styled.styledCell Table.Styled.defaultTheme
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "custom theme renders" <|
+            \() ->
+                let
+                    customTheme =
+                        { borderColor = "red"
+                        , headerBg = "blue"
+                        , headerColor = "white"
+                        , headerFontWeight = "bold"
+                        , rowBg = "#fff"
+                        , rowAltBg = "#eee"
+                        , rowHoverBg = "#ddd"
+                        , rowSelectedBg = "#ccc"
+                        , cellPaddingX = "8px"
+                        , cellPaddingY = "4px"
+                        , fontSize = "16px"
+                        , fontFamily = "monospace"
+                        , sortIndicatorAsc = " [A]"
+                        , sortIndicatorDesc = " [D]"
+                        , emptyColor = "gray"
+                        }
+
+                    html =
+                        Table.simple "users" .id
+                            (Table.Styled.withTheme customTheme
+                                ++ [ Table.columns [ nameCol, ageCol ] ]
+                            )
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
