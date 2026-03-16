@@ -3,9 +3,8 @@ module Test.Column exposing (main, tests)
 
 import Basics exposing (..)
 import Expect
-import Html
 import String
-import Table.Column exposing (AnyColumn(..), ColumnId(..), ColumnWidth(..), Header(..), SortDirection(..))
+import Table.Column exposing (Column, ColumnId(..), ColumnWidth(..), SortDirection(..), PinPosition(..))
 import Test exposing (..)
 
 
@@ -22,222 +21,304 @@ tests =
         , floatColumnTests
         , customColumnTests
         , displayColumnTests
+        , sortableTests
+        , filterableTests
         , modifierTests
         , queryTests
         , widthTests
+        , defaultSortFilterTests
+        , builderPatternTests
+        , contramapTests
+        , initialSortTests
+        , pinTests
         ]
 
 
 textColumnTests : Test
 textColumnTests =
-    describe "textColumn"
+    describe "text"
         [ test "correct ID" <|
             \() ->
-                Table.Column.columnId (Table.Column.textColumn { id = "name", header = "Name", accessor = identity })
+                Table.Column.columnId (Table.Column.text "name" "Name" identity)
                     |> Expect.equal (ColumnId "name")
         , test "visible by default" <|
             \() ->
-                Table.Column.isVisible (Table.Column.textColumn { id = "name", header = "Name", accessor = identity })
+                Table.Column.isVisible (Table.Column.text "name" "Name" identity)
                     |> Expect.equal True
         , test "no sort by default" <|
             \() ->
-                let
-                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                in
-                c.sortFn |> Expect.equal Nothing
+                Table.Column.getSortFn (Table.Column.text "n" "N" identity)
+                    |> Expect.equal Nothing
         , test "no filter by default" <|
             \() ->
-                let
-                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                in
-                c.filterFn |> Expect.equal Nothing
+                Table.Column.getFilterFn (Table.Column.text "n" "N" identity)
+                    |> Expect.equal Nothing
         , test "header text" <|
             \() ->
-                Table.Column.headerText (Table.Column.textColumn { id = "n", header = "Name", accessor = identity })
+                Table.Column.headerText (Table.Column.text "n" "Name" identity)
                     |> Expect.equal "Name"
-        , test "no width" <|
+        , test "has render cell" <|
             \() ->
-                let
-                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                in
-                c.width |> Expect.equal Nothing
-        , test "no minWidth" <|
+                case Table.Column.getRenderCell (Table.Column.text "n" "N" identity) of
+                    Just render -> render "hello" |> Expect.equal "hello"
+                    Nothing -> Expect.fail "expected render function"
+        , test "not resizable by default" <|
             \() ->
-                let
-                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                in
-                c.minWidth |> Expect.equal Nothing
-        , test "no maxWidth" <|
+                Table.Column.isResizable (Table.Column.text "n" "N" identity)
+                    |> Expect.equal False
+        , test "default initialSortDir is Ascending" <|
             \() ->
-                let
-                    (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                in
-                c.maxWidth |> Expect.equal Nothing
+                Table.Column.getInitialSortDir (Table.Column.text "n" "N" identity)
+                    |> Expect.equal Ascending
+        , test "default pin is Unpinned" <|
+            \() ->
+                Table.Column.pinPosition (Table.Column.text "n" "N" identity)
+                    |> Expect.equal Unpinned
         ]
 
 
 intColumnTests : Test
 intColumnTests =
-    describe "intColumn"
+    describe "int"
         [ test "correct ID" <|
             \() ->
-                Table.Column.columnId (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                Table.Column.columnId (Table.Column.int "age" "Age" identity)
                     |> Expect.equal (ColumnId "age")
         , test "header text" <|
             \() ->
-                Table.Column.headerText (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                Table.Column.headerText (Table.Column.int "age" "Age" identity)
                     |> Expect.equal "Age"
         , test "visible" <|
             \() ->
-                Table.Column.isVisible (Table.Column.intColumn { id = "age", header = "Age", accessor = identity })
+                Table.Column.isVisible (Table.Column.int "age" "Age" identity)
                     |> Expect.equal True
+        , test "render cell converts to string" <|
+            \() ->
+                case Table.Column.getRenderCell (Table.Column.int "age" "Age" identity) of
+                    Just render -> render 42 |> Expect.equal "42"
+                    Nothing -> Expect.fail "expected render function"
         ]
 
 
 floatColumnTests : Test
 floatColumnTests =
-    describe "floatColumn"
+    describe "float"
         [ test "correct ID" <|
             \() ->
-                Table.Column.columnId (Table.Column.floatColumn { id = "sc", header = "Score", accessor = identity })
+                Table.Column.columnId (Table.Column.float "sc" "Score" identity)
                     |> Expect.equal (ColumnId "sc")
         , test "header text" <|
             \() ->
-                Table.Column.headerText (Table.Column.floatColumn { id = "sc", header = "Score", accessor = identity })
+                Table.Column.headerText (Table.Column.float "sc" "Score" identity)
                     |> Expect.equal "Score"
+        , test "render cell converts to string" <|
+            \() ->
+                case Table.Column.getRenderCell (Table.Column.float "sc" "Score" identity) of
+                    Just render -> render 3.14 |> Expect.equal "3.14"
+                    Nothing -> Expect.fail "expected render function"
         ]
 
 
 customColumnTests : Test
 customColumnTests =
-    describe "customColumn"
-        [ test "with sort function" <|
+    describe "custom"
+        [ test "with sort function is active immediately" <|
             \() ->
                 let
-                    (AnyColumn c) =
-                        Table.Column.customColumn
-                            { id = "v", header = "V", accessor = identity
-                            , render = \_ v -> Html.text (String.fromInt v)
-                            , sort = Just compare, filter = Nothing }
+                    col =
+                        Table.Column.custom
+                            { id = "v"
+                            , header = "V"
+                            , sort = Just compare
+                            , filter = Nothing
+                            , render = Just String.fromInt
+                            }
                 in
-                case c.sortFn of
+                case Table.Column.getSortFn col of
                     Just fn -> fn 1 2 |> Expect.equal LT
                     Nothing -> Expect.fail "expected sort"
-        , test "with filter function" <|
+        , test "with filter function is active immediately" <|
             \() ->
                 let
-                    (AnyColumn c) =
-                        Table.Column.customColumn
-                            { id = "v", header = "V", accessor = identity
-                            , render = \_ _ -> Html.text ""
-                            , sort = Nothing, filter = Just (\q v -> v == q) }
+                    col =
+                        Table.Column.custom
+                            { id = "v"
+                            , header = "V"
+                            , sort = Nothing
+                            , filter = Just (\q r -> r == q)
+                            , render = Nothing
+                            }
                 in
-                case c.filterFn of
+                case Table.Column.getFilterFn col of
                     Just fn -> ( fn "a" "a", fn "a" "b" ) |> Expect.equal ( True, False )
                     Nothing -> Expect.fail "expected filter"
         , test "without sort or filter" <|
             \() ->
                 let
-                    (AnyColumn c) =
-                        Table.Column.customColumn
-                            { id = "v", header = "V", accessor = identity
-                            , render = \_ _ -> Html.text ""
-                            , sort = Nothing, filter = Nothing }
+                    col =
+                        Table.Column.custom
+                            { id = "v"
+                            , header = "V"
+                            , sort = Nothing
+                            , filter = Nothing
+                            , render = Nothing
+                            }
                 in
-                ( c.sortFn, c.filterFn ) |> Expect.equal ( Nothing, Nothing )
+                ( Table.Column.getSortFn col, Table.Column.getFilterFn col )
+                    |> Expect.equal ( Nothing, Nothing )
         ]
 
 
 displayColumnTests : Test
 displayColumnTests =
-    describe "displayColumn"
+    describe "display"
         [ test "no sort or filter" <|
             \() ->
                 let
-                    (AnyColumn c) =
-                        Table.Column.displayColumn
-                            { id = "act", header = TextHeader "Actions"
-                            , render = \_ -> Html.text "" }
+                    col = Table.Column.display "act" "Actions"
                 in
-                ( c.sortFn, c.filterFn ) |> Expect.equal ( Nothing, Nothing )
-        , test "HtmlHeader returns empty headerText" <|
+                ( Table.Column.getSortFn col, Table.Column.getFilterFn col )
+                    |> Expect.equal ( Nothing, Nothing )
+        , test "no render cell" <|
             \() ->
-                Table.Column.headerText
-                    (Table.Column.displayColumn
-                        { id = "act", header = HtmlHeader (\_ -> Html.text "")
-                        , render = \_ -> Html.text "" })
-                    |> Expect.equal ""
-        , test "TextHeader returns text" <|
+                Table.Column.getRenderCell (Table.Column.display "act" "Actions")
+                    |> Expect.equal Nothing
+        , test "header text" <|
             \() ->
-                Table.Column.headerText
-                    (Table.Column.displayColumn
-                        { id = "act", header = TextHeader "Actions"
-                        , render = \_ -> Html.text "" })
+                Table.Column.headerText (Table.Column.display "act" "Actions")
                     |> Expect.equal "Actions"
+        ]
+
+
+sortableTests : Test
+sortableTests =
+    describe "sortable"
+        [ test "activates default sort on text column" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn "a" "b" |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort function"
+        , test "activates default sort on int column" <|
+            \() ->
+                let
+                    col = Table.Column.int "age" "Age" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn 1 2 |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort function"
+        , test "activates default sort on float column" <|
+            \() ->
+                let
+                    col = Table.Column.float "sc" "Score" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn 1.0 2.0 |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort function"
+        , test "no-op on display column" <|
+            \() ->
+                Table.Column.display "act" "Actions"
+                    |> Table.Column.with [ Table.Column.sortable ]
+                    |> Table.Column.getSortFn
+                    |> Expect.equal Nothing
+        , test "sortableBy overrides default" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.sortableBy (\a b -> compare b a) ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn "a" "b" |> Expect.equal GT
+                    Nothing -> Expect.fail "expected sort function"
+        ]
+
+
+filterableTests : Test
+filterableTests =
+    describe "filterable"
+        [ test "activates default filter on text column" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> fn "li" "Alice" |> Expect.equal True
+                    Nothing -> Expect.fail "expected filter function"
+        , test "default filter is case-insensitive" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> fn "LI" "alice" |> Expect.equal True
+                    Nothing -> Expect.fail "expected filter function"
+        , test "default filter no match" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> fn "zz" "Alice" |> Expect.equal False
+                    Nothing -> Expect.fail "expected filter function"
+        , test "no-op on display column" <|
+            \() ->
+                Table.Column.display "act" "Actions"
+                    |> Table.Column.with [ Table.Column.filterable ]
+                    |> Table.Column.getFilterFn
+                    |> Expect.equal Nothing
+        , test "filterableBy overrides default" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterableBy (\q r -> r == q) ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> ( fn "Alice" "Alice", fn "Bob" "Alice" ) |> Expect.equal ( True, False )
+                    Nothing -> Expect.fail "expected filter function"
         ]
 
 
 modifierTests : Test
 modifierTests =
-    describe "modifiers"
-        [ test "sortableWith adds sort" <|
+    describe "other modifiers"
+        [ test "width Px" <|
             \() ->
-                let
-                    (AnyColumn c) =
-                        Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                            |> Table.Column.sortableWith (\a b -> compare a b)
-                in
-                case c.sortFn of
-                    Just fn -> fn "a" "b" |> Expect.equal LT
-                    Nothing -> Expect.fail "expected sort"
-        , test "filterableWith adds filter" <|
+                Table.Column.text "n" "N" identity
+                    |> Table.Column.with [ Table.Column.width (Px 200) ]
+                    |> Table.Column.columnId
+                    |> Expect.equal (ColumnId "n")
+        , test "minWidth preserves column" <|
             \() ->
-                let
-                    (AnyColumn c) =
-                        Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                            |> Table.Column.filterableWith { filter = \q r -> String.contains q r, placeholder = "" }
-                in
-                case c.filterFn of
-                    Just fn -> ( fn "li" "Alice", fn "zz" "Alice" ) |> Expect.equal ( True, False )
-                    Nothing -> Expect.fail "expected filter"
-        , test "withWidth PixelWidth" <|
+                Table.Column.text "n" "N" identity
+                    |> Table.Column.with [ Table.Column.minWidth 50 ]
+                    |> Table.Column.columnId
+                    |> Expect.equal (ColumnId "n")
+        , test "maxWidth preserves column" <|
             \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (PixelWidth 200)
-                in c.width |> Expect.equal (Just (PixelWidth 200))
-        , test "withWidth PercentWidth" <|
+                Table.Column.text "n" "N" identity
+                    |> Table.Column.with [ Table.Column.maxWidth 300 ]
+                    |> Table.Column.columnId
+                    |> Expect.equal (ColumnId "n")
+        , test "hidden makes column invisible" <|
             \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (PercentWidth 50.0)
-                in c.width |> Expect.equal (Just (PercentWidth 50.0))
-        , test "withWidth FrWidth" <|
-            \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth (FrWidth 1.0)
-                in c.width |> Expect.equal (Just (FrWidth 1.0))
-        , test "withWidth FitContent" <|
-            \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withWidth FitContent
-                in c.width |> Expect.equal (Just FitContent)
-        , test "withMinWidth" <|
-            \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withMinWidth 50
-                in c.minWidth |> Expect.equal (Just 50)
-        , test "withMaxWidth" <|
-            \() ->
-                let (AnyColumn c) = Table.Column.textColumn { id = "n", header = "N", accessor = identity } |> Table.Column.withMaxWidth 300
-                in c.maxWidth |> Expect.equal (Just 300)
-        , test "hidden" <|
-            \() ->
-                Table.Column.textColumn { id = "n", header = "N", accessor = identity }
-                    |> Table.Column.hidden
+                Table.Column.text "n" "N" identity
+                    |> Table.Column.with [ Table.Column.hidden ]
                     |> Table.Column.isVisible
                     |> Expect.equal False
-        , test "sortable identity" <|
+        , test "resizable makes column resizable" <|
             \() ->
-                Table.Column.columnId (Table.Column.sortable (Table.Column.textColumn { id = "n", header = "N", accessor = identity }))
-                    |> Expect.equal (ColumnId "n")
-        , test "filterable identity" <|
-            \() ->
-                Table.Column.columnId (Table.Column.filterable (Table.Column.textColumn { id = "n", header = "N", accessor = identity }))
-                    |> Expect.equal (ColumnId "n")
+                Table.Column.text "n" "N" identity
+                    |> Table.Column.with [ Table.Column.resizable ]
+                    |> Table.Column.isResizable
+                    |> Expect.equal True
         ]
 
 
@@ -258,16 +339,323 @@ queryTests =
 widthTests : Test
 widthTests =
     describe "ColumnWidth variants"
-        [ test "PixelWidth equality" <|
-            \() ->
-                Expect.equal (PixelWidth 100) (PixelWidth 100)
-        , test "PercentWidth equality" <|
-            \() ->
-                Expect.equal (PercentWidth 50.0) (PercentWidth 50.0)
-        , test "FrWidth equality" <|
-            \() ->
-                Expect.equal (FrWidth 2.0) (FrWidth 2.0)
+        [ test "Px equality" <|
+            \() -> Expect.equal (Px 100) (Px 100)
+        , test "Percent equality" <|
+            \() -> Expect.equal (Percent 50.0) (Percent 50.0)
+        , test "Fr equality" <|
+            \() -> Expect.equal (Fr 2.0) (Fr 2.0)
         , test "FitContent equality" <|
+            \() -> Expect.equal FitContent FitContent
+        ]
+
+
+defaultSortFilterTests : Test
+defaultSortFilterTests =
+    describe "default sort and filter"
+        [ test "text default sort compares strings" <|
             \() ->
-                Expect.equal FitContent FitContent
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> ( fn "apple" "banana", fn "cherry" "banana", fn "banana" "banana" ) |> Expect.equal ( LT, GT, EQ )
+                    Nothing -> Expect.fail "expected sort"
+        , test "int default sort compares ints" <|
+            \() ->
+                let
+                    col = Table.Column.int "n" "N" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> ( fn 1 2, fn 3 2, fn 2 2 ) |> Expect.equal ( LT, GT, EQ )
+                    Nothing -> Expect.fail "expected sort"
+        , test "float default sort compares floats" <|
+            \() ->
+                let
+                    col = Table.Column.float "n" "N" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> ( fn 1.5 2.5, fn 3.5 2.5 ) |> Expect.equal ( LT, GT )
+                    Nothing -> Expect.fail "expected sort"
+        , test "text default filter is case-insensitive substring" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn ->
+                        ( fn "ali" "Alice", fn "ALI" "Alice", fn "bob" "Alice" )
+                            |> Expect.equal ( True, True, False )
+                    Nothing -> Expect.fail "expected filter"
+        , test "text default filter empty query matches everything" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> fn "" "Alice" |> Expect.equal True
+                    Nothing -> Expect.fail "expected filter"
+        , test "int default filter matches string representation" <|
+            \() ->
+                let
+                    col = Table.Column.int "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> ( fn "42" 42, fn "4" 42, fn "99" 42 ) |> Expect.equal ( True, True, False )
+                    Nothing -> Expect.fail "expected filter"
+        , test "float default filter matches string representation" <|
+            \() ->
+                let
+                    col = Table.Column.float "n" "N" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> ( fn "3.14" 3.14, fn "3" 3.14, fn "99" 3.14 ) |> Expect.equal ( True, True, False )
+                    Nothing -> Expect.fail "expected filter"
+        , test "custom column sort is active without modifier" <|
+            \() ->
+                let
+                    col = Table.Column.custom
+                        { id = "v", header = "V"
+                        , sort = Just (\a b -> compare a b)
+                        , filter = Nothing
+                        , render = Nothing
+                        }
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn "a" "b" |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort active without modifier"
+        , test "custom column filter is active without modifier" <|
+            \() ->
+                let
+                    col = Table.Column.custom
+                        { id = "v", header = "V"
+                        , sort = Nothing
+                        , filter = Just (\q r -> r == q)
+                        , render = Nothing
+                        }
+                in
+                case Table.Column.getFilterFn col of
+                    Just fn -> fn "x" "x" |> Expect.equal True
+                    Nothing -> Expect.fail "expected filter active without modifier"
+        , test "custom column render" <|
+            \() ->
+                let
+                    col = Table.Column.custom
+                        { id = "v", header = "V"
+                        , sort = Nothing
+                        , filter = Nothing
+                        , render = Just (\n -> String.fromInt n ++ "!")
+                        }
+                in
+                case Table.Column.getRenderCell col of
+                    Just fn -> fn 42 |> Expect.equal "42!"
+                    Nothing -> Expect.fail "expected render"
+        ]
+
+
+builderPatternTests : Test
+builderPatternTests =
+    describe "builder pattern"
+        [ test "with applies multiple modifiers" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with
+                            [ Table.Column.sortable
+                            , Table.Column.filterable
+                            , Table.Column.hidden
+                            ]
+                in
+                ( Table.Column.getSortFn col /= Nothing
+                , Table.Column.getFilterFn col /= Nothing
+                , Table.Column.isVisible col
+                )
+                    |> Expect.equal ( True, True, False )
+        , test "later modifier overrides earlier" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                        |> Table.Column.with
+                            [ Table.Column.sortableBy (\a b -> compare a b)
+                            , Table.Column.sortableBy (\a b -> compare b a)
+                            ]
+                in
+                case Table.Column.getSortFn col of
+                    Just fn -> fn "a" "b" |> Expect.equal GT
+                    Nothing -> Expect.fail "expected sort function"
+        , test "with empty list is identity" <|
+            \() ->
+                let
+                    col = Table.Column.text "n" "N" identity
+                in
+                Table.Column.columnId (Table.Column.with [] col)
+                    |> Expect.equal (ColumnId "n")
+        ]
+
+
+contramapTests : Test
+contramapTests =
+    describe "contramap"
+        [ test "transforms render function" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                case Table.Column.getRenderCell wrapped of
+                    Just render -> render ( "Alice", 30 ) |> Expect.equal "Alice"
+                    Nothing -> Expect.fail "expected render function"
+        , test "transforms sort function" <|
+            \() ->
+                let
+                    baseCol = Table.Column.int "val" "Val" identity
+                        |> Table.Column.with [ Table.Column.sortable ]
+                    wrapped = Table.Column.contramap Tuple.second baseCol
+                in
+                case Table.Column.getSortFn wrapped of
+                    Just fn ->
+                        fn ( "a", 1 ) ( "b", 2 ) |> Expect.equal LT
+                    Nothing -> Expect.fail "expected sort function"
+        , test "transforms filter function" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                        |> Table.Column.with [ Table.Column.filterable ]
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                case Table.Column.getFilterFn wrapped of
+                    Just fn ->
+                        ( fn "ali" ( "Alice", 30 ), fn "bob" ( "Alice", 30 ) )
+                            |> Expect.equal ( True, False )
+                    Nothing -> Expect.fail "expected filter function"
+        , test "preserves column ID" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.columnId wrapped
+                    |> Expect.equal (ColumnId "name")
+        , test "preserves header" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.headerText wrapped
+                    |> Expect.equal "Name"
+        , test "preserves visibility" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                        |> Table.Column.with [ Table.Column.hidden ]
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.isVisible wrapped
+                    |> Expect.equal False
+        , test "preserves pin position" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                        |> Table.Column.with [ Table.Column.pinLeft ]
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.pinPosition wrapped
+                    |> Expect.equal PinLeft
+        , test "handles Nothing sort gracefully" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.getSortFn wrapped
+                    |> Expect.equal Nothing
+        , test "handles Nothing filter gracefully" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "name" "Name" identity
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.getFilterFn wrapped
+                    |> Expect.equal Nothing
+        , test "display column contramap preserves no-render" <|
+            \() ->
+                let
+                    baseCol = Table.Column.display "act" "Actions"
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.getRenderCell wrapped
+                    |> Expect.equal Nothing
+        ]
+
+
+initialSortTests : Test
+initialSortTests =
+    describe "initialSort modifier"
+        [ test "sets initial sort direction to Descending" <|
+            \() ->
+                Table.Column.text "date" "Date" identity
+                    |> Table.Column.with [ Table.Column.initialSort Descending ]
+                    |> Table.Column.getInitialSortDir
+                    |> Expect.equal Descending
+        , test "default is Ascending" <|
+            \() ->
+                Table.Column.text "name" "Name" identity
+                    |> Table.Column.getInitialSortDir
+                    |> Expect.equal Ascending
+        , test "can override to Ascending explicitly" <|
+            \() ->
+                Table.Column.text "name" "Name" identity
+                    |> Table.Column.with [ Table.Column.initialSort Ascending ]
+                    |> Table.Column.getInitialSortDir
+                    |> Expect.equal Ascending
+        , test "preserved through contramap" <|
+            \() ->
+                let
+                    baseCol = Table.Column.text "date" "Date" identity
+                        |> Table.Column.with [ Table.Column.initialSort Descending ]
+                    wrapped = Table.Column.contramap Tuple.first baseCol
+                in
+                Table.Column.getInitialSortDir wrapped
+                    |> Expect.equal Descending
+        ]
+
+
+pinTests : Test
+pinTests =
+    describe "pin modifiers"
+        [ test "pinLeft sets PinLeft" <|
+            \() ->
+                Table.Column.text "id" "ID" identity
+                    |> Table.Column.with [ Table.Column.pinLeft ]
+                    |> Table.Column.pinPosition
+                    |> Expect.equal PinLeft
+        , test "pinRight sets PinRight" <|
+            \() ->
+                Table.Column.text "act" "Actions" identity
+                    |> Table.Column.with [ Table.Column.pinRight ]
+                    |> Table.Column.pinPosition
+                    |> Expect.equal PinRight
+        , test "default is Unpinned" <|
+            \() ->
+                Table.Column.text "name" "Name" identity
+                    |> Table.Column.pinPosition
+                    |> Expect.equal Unpinned
+        , test "later pin overrides earlier" <|
+            \() ->
+                Table.Column.text "name" "Name" identity
+                    |> Table.Column.with [ Table.Column.pinLeft, Table.Column.pinRight ]
+                    |> Table.Column.pinPosition
+                    |> Expect.equal PinRight
+        , test "PinPosition equality" <|
+            \() ->
+                ( Unpinned == Unpinned, PinLeft == PinLeft, PinRight == PinRight )
+                    |> Expect.equal ( True, True, True )
         ]

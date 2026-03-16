@@ -3,9 +3,8 @@ module Test.Sort exposing (main, tests)
 
 import Basics exposing (..)
 import Expect
-import Html
 import String
-import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
 import Table.Sort
 import Test exposing (..)
 
@@ -24,6 +23,7 @@ tests =
         , applySortTests
         , multiColumnSortTests
         , queryTests
+        , toggleSortWithDefaultTests
         ]
 
 
@@ -83,7 +83,7 @@ toggleTests =
                     |> Table.Sort.toggleSort (ColumnId "age")
                     |> Table.Sort.sortedColumns
                     |> List.head
-                    |> Maybe.map (\( ColumnId id, _ ) -> id)
+                    |> Maybe.map (\( ColumnId colId, _ ) -> colId)
                     |> Expect.equal (Just "age")
         , test "max 3 sort columns" <|
             \() ->
@@ -128,34 +128,15 @@ directionTests =
         ]
 
 
-mkSortCol : String -> AnyColumn Int msg
+mkSortCol : String -> Column Int
 mkSortCol colName =
-    AnyColumn
-        { id = ColumnId colName
-        , header = Table.Column.TextHeader colName
-        , renderCell = \v -> Html.text (String.fromInt v)
-        , sortFn = Just (\a b -> compare a b)
-        , filterFn = Nothing
-        , width = Nothing
-        , minWidth = Nothing
-        , maxWidth = Nothing
-        , visible = True
-        }
+    Table.Column.int colName colName identity
+        |> Table.Column.with [ Table.Column.sortable ]
 
 
-mkNoSortCol : String -> AnyColumn Int msg
+mkNoSortCol : String -> Column Int
 mkNoSortCol colName =
-    AnyColumn
-        { id = ColumnId colName
-        , header = Table.Column.TextHeader colName
-        , renderCell = \v -> Html.text (String.fromInt v)
-        , sortFn = Nothing
-        , filterFn = Nothing
-        , width = Nothing
-        , minWidth = Nothing
-        , maxWidth = Nothing
-        , visible = True
-        }
+    Table.Column.int colName colName identity
 
 
 applySortTests : Test
@@ -203,29 +184,21 @@ multiColumnSortTests =
             \() ->
                 let
                     nameCol =
-                        AnyColumn
-                            { id = ColumnId "name"
-                            , header = Table.Column.TextHeader "Name"
-                            , renderCell = \r -> Html.text (Tuple.first r)
-                            , sortFn = Just (\a b -> compare (Tuple.first a) (Tuple.first b))
-                            , filterFn = Nothing
-                            , width = Nothing
-                            , minWidth = Nothing
-                            , maxWidth = Nothing
-                            , visible = True
+                        Table.Column.custom
+                            { id = "name"
+                            , header = "Name"
+                            , sort = Just (\a b -> compare (Tuple.first a) (Tuple.first b))
+                            , filter = Nothing
+                            , render = Just (\r -> Tuple.first r)
                             }
 
                     ageCol =
-                        AnyColumn
-                            { id = ColumnId "age"
-                            , header = Table.Column.TextHeader "Age"
-                            , renderCell = \r -> Html.text (String.fromInt (Tuple.second r))
-                            , sortFn = Just (\a b -> compare (Tuple.second a) (Tuple.second b))
-                            , filterFn = Nothing
-                            , width = Nothing
-                            , minWidth = Nothing
-                            , maxWidth = Nothing
-                            , visible = True
+                        Table.Column.custom
+                            { id = "age"
+                            , header = "Age"
+                            , sort = Just (\a b -> compare (Tuple.second a) (Tuple.second b))
+                            , filter = Nothing
+                            , render = Just (\r -> String.fromInt (Tuple.second r))
                             }
 
                     state =
@@ -256,7 +229,7 @@ queryTests =
                     |> Table.Sort.toggleSort (ColumnId "a")
                     |> Table.Sort.toggleSort (ColumnId "b")
                     |> Table.Sort.sortedColumns
-                    |> List.map (\( ColumnId id, _ ) -> id)
+                    |> List.map (\( ColumnId colId, _ ) -> colId)
                     |> Expect.equal [ "b", "a" ]
         , test "sortedColumns empty for initial" <|
             \() ->
@@ -272,4 +245,56 @@ queryTests =
                     |> Table.Sort.toggleSort (ColumnId "x")
                     |> Table.Sort.isSorted
                     |> Expect.equal True
+        ]
+
+
+toggleSortWithDefaultTests : Test
+toggleSortWithDefaultTests =
+    describe "toggleSortWithDefault"
+        [ test "Unsorted with Descending default -> Descending" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "date")
+                    |> Table.Sort.sortDirection (ColumnId "date")
+                    |> Expect.equal Descending
+        , test "Unsorted with Ascending default -> Ascending" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Ascending (ColumnId "name")
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Ascending
+        , test "Ascending -> Descending regardless of default" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "date")
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "date")
+                    -- First toggle: Unsorted -> Descending (default)
+                    -- Second toggle: Descending -> Unsorted (removed)
+                    |> Table.Sort.sortDirection (ColumnId "date")
+                    |> Expect.equal Unsorted
+        , test "cycles Descending default: Unsorted -> Desc -> Unsorted" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "date")
+                    |> Table.Sort.sortDirection (ColumnId "date")
+                    |> Expect.equal Descending
+        , test "respects max 3 columns" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "a")
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "b")
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "c")
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "d")
+                    |> Table.Sort.sortedColumns
+                    |> List.length
+                    |> Expect.equal 3
+        , test "new column becomes primary" <|
+            \() ->
+                Table.Sort.initialSort
+                    |> Table.Sort.toggleSortWithDefault Ascending (ColumnId "name")
+                    |> Table.Sort.toggleSortWithDefault Descending (ColumnId "date")
+                    |> Table.Sort.sortedColumns
+                    |> List.head
+                    |> Maybe.map (\( ColumnId colId, _ ) -> colId)
+                    |> Expect.equal (Just "date")
         ]

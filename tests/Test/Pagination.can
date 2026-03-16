@@ -177,10 +177,34 @@ pageNumberTests =
             \() ->
                 Table.Pagination.pageNumbers 4 7
                     |> Expect.equal [ 1, 2, 3, 4, 5, 6, 7 ]
-        , test "ellipsis near start" <|
+        , test "near start shows first 5 then ellipsis" <|
             \() ->
-                List.member 0 (Table.Pagination.pageNumbers 2 20)
-                    |> Expect.equal True
+                Table.Pagination.pageNumbers 1 20
+                    |> Expect.equal [ 1, 2, 3, 4, 5, 0, 20 ]
+        , test "page 2 near start" <|
+            \() ->
+                Table.Pagination.pageNumbers 2 20
+                    |> Expect.equal [ 1, 2, 3, 4, 5, 0, 20 ]
+        , test "page 4 still near start" <|
+            \() ->
+                Table.Pagination.pageNumbers 4 20
+                    |> Expect.equal [ 1, 2, 3, 4, 5, 0, 20 ]
+        , test "middle page shows both ellipsis" <|
+            \() ->
+                Table.Pagination.pageNumbers 10 20
+                    |> Expect.equal [ 1, 0, 9, 10, 11, 0, 20 ]
+        , test "near end shows last 5" <|
+            \() ->
+                Table.Pagination.pageNumbers 19 20
+                    |> Expect.equal [ 1, 0, 16, 17, 18, 19, 20 ]
+        , test "last page" <|
+            \() ->
+                Table.Pagination.pageNumbers 20 20
+                    |> Expect.equal [ 1, 0, 16, 17, 18, 19, 20 ]
+        , test "page 17 near end" <|
+            \() ->
+                Table.Pagination.pageNumbers 17 20
+                    |> Expect.equal [ 1, 0, 16, 17, 18, 19, 20 ]
         , test "has first and last for middle" <|
             \() ->
                 let
@@ -196,10 +220,6 @@ pageNumberTests =
             \() ->
                 Table.Pagination.pageNumbers 1 0
                     |> Expect.equal []
-        , test "near end has start ellipsis" <|
-            \() ->
-                List.member 0 (Table.Pagination.pageNumbers 19 20)
-                    |> Expect.equal True
         , test "8 pages includes endpoints" <|
             \() ->
                 let
@@ -215,6 +235,10 @@ pageNumberTests =
             \() ->
                 Table.Pagination.pageNumbers 2 3
                     |> Expect.equal [ 1, 2, 3 ]
+        , test "page 5 is transition to middle" <|
+            \() ->
+                Table.Pagination.pageNumbers 5 20
+                    |> Expect.equal [ 1, 0, 4, 5, 6, 0, 20 ]
         ]
 
 

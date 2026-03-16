@@ -1,0 +1,215 @@
+module Table.Virtual exposing
+    ( Config
+    , view
+    , viewKeyed
+    )
+
+
+{-| Virtual scrolling integration for data tables.
+
+Renders a data table using virtual scrolling instead of pagination.
+Only visible rows (plus an overscan buffer) are rendered to the DOM,
+enabling smooth scrolling through large datasets.
+
+This module runs the table's filter and sort pipeline (skipping
+pagination), then feeds the result into a `VirtualList`. Each
+virtual item is rendered as a table row.
+
+    Table.Virtual.view
+        { columns = [ nameCol, ageCol ]
+        , toId = .id
+        , itemHeight = 40
+        , containerHeight = 600
+        , overscan = 5
+        , onScroll = VirtualScrollMsg
+        , toMsg = TableMsg
+        , renderRow = \rd attrs cells -> Html.tr attrs cells
+        , renderCell = \rd col attrs ->
+            case Table.Column.getRenderCell col of
+                Just render -> Html.td attrs [ Html.text (render rd.data) ]
+                Nothing -> Html.td attrs []
+        , serverSide = False
+        }
+        model.tableState
+        model.virtualState
+        model.users
+
+# Configuration
+@docs Config
+
+# Rendering
+@docs view, viewKeyed
+-}
+
+
+import Array exposing (Array)
+import Html exposing (Html)
+import Html.Attributes
+import List
+import String
+import Table
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
+import VirtualList
+
+
+{-| Configuration for a virtual-scrolling table.
+
+  - `columns`: Column definitions (same as Table.Config)
+  - `toId`: Row ID accessor (same as Table.Config)
+  - `itemHeight`: Height of each row in pixels (fixed height)
+  - `containerHeight`: Height of the scrollable viewport in pixels
+  - `overscan`: Extra rows to render above and below the viewport
+  - `onScroll`: Message constructor for virtual list scroll events
+  - `toMsg`: Message wrapper for table messages
+  - `renderRow`: Row renderer receiving RowData, ARIA attributes, and rendered cells
+  - `renderCell`: Cell renderer receiving RowData, Column, and ARIA attributes
+  - `serverSide`: If True, skip client-side filter/sort
+-}
+type alias Config row msg =
+    { columns : List (Column row)
+    , toId : row -> String
+    , itemHeight : Float
+    , containerHeight : Float
+    , overscan : Int
+    , onScroll : VirtualList.ScrollEvent -> msg
+    , toMsg : Table.Msg -> msg
+    , renderRow : Table.RowData row -> List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg
+    , renderCell : Table.RowData row -> Column row -> List (Html.Attribute msg) -> Html.Html msg
+    , serverSide : Bool
+    }
+
+
+{-| Render a data table with virtual scrolling.
+
+Runs the table's filter+sort pipeline (skipping pagination), converts
+the result into a virtual list, and renders only visible rows. Each
+row is rendered as a `<tr>` with ARIA grid attributes.
+-}
+view : Config row msg -> Table.State -> VirtualList.State -> List row -> Html msg
+view config tableState vlState rows =
+    let
+        tableConfig =
+            { columns = config.columns
+            , toId = config.toId
+            , serverSide = config.serverSide
+            }
+
+        allRows =
+            Table.processWithoutPagination tableConfig tableState rows
+
+        totalRowCount =
+            List.length allRows
+
+        rowArray =
+            Array.fromList allRows
+
+        visibleCols =
+            List.filter Table.Column.isVisible config.columns
+
+        vlConfig =
+            { items = rowArray
+            , itemHeight = VirtualList.Fixed config.itemHeight
+            , containerHeight = config.containerHeight
+            , overscan = config.overscan
+            , onScroll = config.onScroll
+            , scrollState = vlState
+            }
+
+        containerAttrs =
+            [ Html.Attributes.attribute "role" "grid"
+            , Html.Attributes.attribute "aria-rowcount" (String.fromInt totalRowCount)
+            , Html.Attributes.attribute "aria-colcount" (String.fromInt (List.length visibleCols))
+            , Html.Attributes.style "overflow-y" "auto"
+            ]
+
+        renderItem vItem =
+            renderVirtualRow config visibleCols vItem
+    in
+    VirtualList.view vlConfig containerAttrs renderItem
+
+
+{-| Render a data table with virtual scrolling and keyed items.
+
+Same as `view` but uses keyed rendering for optimal DOM diffing.
+Each row is keyed by its row ID.
+-}
+viewKeyed : Config row msg -> Table.State -> VirtualList.State -> List row -> Html msg
+viewKeyed config tableState vlState rows =
+    let
+        tableConfig =
+            { columns = config.columns
+            , toId = config.toId
+            , serverSide = config.serverSide
+            }
+
+        allRows =
+            Table.processWithoutPagination tableConfig tableState rows
+
+        totalRowCount =
+            List.length allRows
+
+        rowArray =
+            Array.fromList allRows
+
+        visibleCols =
+            List.filter Table.Column.isVisible config.columns
+
+        vlConfig =
+            { items = rowArray
+            , itemHeight = VirtualList.Fixed config.itemHeight
+            , containerHeight = config.containerHeight
+            , overscan = config.overscan
+            , onScroll = config.onScroll
+            , scrollState = vlState
+            }
+
+        containerAttrs =
+            [ Html.Attributes.attribute "role" "grid"
+            , Html.Attributes.attribute "aria-rowcount" (String.fromInt totalRowCount)
+            , Html.Attributes.attribute "aria-colcount" (String.fromInt (List.length visibleCols))
+            , Html.Attributes.style "overflow-y" "auto"
+            ]
+
+        renderItem vItem =
+            let
+                rd = vItem.item
+            in
+            ( rd.id, renderVirtualRow config visibleCols vItem )
+    in
+    VirtualList.viewKeyed vlConfig containerAttrs renderItem
+
+
+renderVirtualRow : Config row msg -> List (Column row) -> VirtualList.VirtualItem (Table.RowData row) -> Html msg
+renderVirtualRow config visibleCols vItem =
+    let
+        rd =
+            vItem.item
+
+        selectedAttr =
+            if rd.isSelected then
+                [ Html.Attributes.attribute "aria-selected" "true" ]
+            else
+                [ Html.Attributes.attribute "aria-selected" "false" ]
+
+        rowAttrs =
+            [ Html.Attributes.attribute "role" "row"
+            , Html.Attributes.attribute "aria-rowindex" (String.fromInt (vItem.index + 1))
+            , Html.Attributes.style "position" "absolute"
+            , Html.Attributes.style "top" (String.fromFloat vItem.offset ++ "px")
+            , Html.Attributes.style "height" (String.fromFloat vItem.size ++ "px")
+            , Html.Attributes.style "width" "100%"
+            ]
+            ++ selectedAttr
+
+        cells =
+            List.map
+                (\col ->
+                    let
+                        cellAttrs =
+                            [ Html.Attributes.attribute "role" "gridcell" ]
+                    in
+                    config.renderCell rd col cellAttrs
+                )
+                visibleCols
+    in
+    config.renderRow rd rowAttrs cells

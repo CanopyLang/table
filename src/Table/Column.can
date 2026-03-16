@@ -1,67 +1,95 @@
 module Table.Column exposing
-    ( AnyColumn(..)
+    ( Column
     , ColumnId(..)
     , ColumnWidth(..)
-    , Header(..)
     , SortDirection(..)
-    , textColumn
-    , intColumn
-    , floatColumn
-    , customColumn
-    , displayColumn
+    , PinPosition(..)
+    , Modifier
+    , text
+    , int
+    , float
+    , custom
+    , display
+    , with
     , sortable
-    , sortableWith
+    , sortableBy
     , filterable
-    , filterableWith
-    , withWidth
-    , withMinWidth
-    , withMaxWidth
+    , filterableBy
+    , width
+    , minWidth
+    , maxWidth
     , hidden
+    , resizable
+    , initialSort
+    , pinLeft
+    , pinRight
+    , contramap
     , columnId
     , columnIdToString
     , id
     , isVisible
     , headerText
+    , getSortFn
+    , getFilterFn
+    , getRenderCell
+    , isResizable
+    , getInitialSortDir
+    , pinPosition
     )
 
 
 {-| Column definitions for headless data tables.
 
-This module provides types and builder functions for defining table columns.
-Each column specifies how to extract data from a row, how to render it,
-and optional sorting/filtering configuration.
+Provides an opaque `Column` type with a builder pattern for configuration.
+Columns define how to extract, sort, filter, and display cell data from
+a row type.
 
-The key type is `AnyColumn`, which erases the cell type so that columns
-with different accessor types can coexist in a single list.
+Create columns with `text`, `int`, `float`, `custom`, or `display`, then
+configure them with `with` and a list of `Modifier` values:
 
-# Types
-@docs AnyColumn, ColumnId, ColumnWidth, Header, SortDirection
+    nameCol =
+        Column.text "name" "Name" .name
+            |> Column.with [ Column.sortable, Column.filterable, Column.width (Column.Px 200) ]
 
-# Builders
-@docs textColumn, intColumn, floatColumn, customColumn, displayColumn
+The `sortable` and `filterable` modifiers activate default sort/filter
+functions that are captured at construction time. For text columns, the
+default sort is string comparison and the default filter is case-insensitive
+substring match. For int/float columns, the defaults use numeric comparison
+and string representation matching.
+
+# Column Constructors
+@docs text, int, float, custom, display
+
+# Builder
+@docs with, Modifier
 
 # Modifiers
-@docs sortable, sortableWith, filterable, filterableWith
-@docs withWidth, withMinWidth, withMaxWidth, hidden
+@docs sortable, sortableBy, filterable, filterableBy
+@docs width, minWidth, maxWidth, hidden, resizable
+@docs initialSort, pinLeft, pinRight
+
+# Transformation
+@docs contramap
+
+# Types
+@docs Column, ColumnId, ColumnWidth, SortDirection, PinPosition
 
 # Queries
 @docs columnId, columnIdToString, id, isVisible, headerText
+@docs getSortFn, getFilterFn, getRenderCell, isResizable
+@docs getInitialSortDir, pinPosition
 -}
 
 
-import Html
 import String
+
+
+-- TYPES
 
 
 {-| A unique identifier for a column. -}
 type ColumnId
     = ColumnId String
-
-
-{-| How to render the column header. -}
-type Header msg
-    = TextHeader String
-    | HtmlHeader (SortDirection -> Html.Html msg)
 
 
 {-| The current sort direction for a column. -}
@@ -73,243 +101,357 @@ type SortDirection
 
 {-| Column width specification. -}
 type ColumnWidth
-    = PixelWidth Int
-    | PercentWidth Float
-    | FrWidth Float
+    = Px Int
+    | Percent Float
+    | Fr Float
     | FitContent
 
 
-{-| An existential wrapper for columns with different cell types.
-This allows a table to have columns with different accessor types
-in a single list. The cell type is erased by capturing sort and filter
-functions as closures over the accessor.
+{-| Pin position for a column. Unpinned columns scroll normally;
+PinLeft and PinRight columns stay visible at the edges.
+Since this is a headless library, actual sticky CSS is the user's
+responsibility — the pin position is exposed via queries for
+offset calculation.
 -}
-type AnyColumn row msg
-    = AnyColumn
-        { id : ColumnId
-        , header : Header msg
-        , renderCell : row -> Html.Html msg
-        , sortFn : Maybe (row -> row -> Order)
-        , filterFn : Maybe (String -> row -> Bool)
-        , width : Maybe ColumnWidth
-        , minWidth : Maybe Int
-        , maxWidth : Maybe Int
-        , visible : Bool
-        }
+type PinPosition
+    = Unpinned
+    | PinLeft
+    | PinRight
 
 
-{-| Create a column with a text header and string accessor.
-The column renders its cell value as plain text.
+{-| An opaque column definition parametric on the row type.
+Create with `text`, `int`, `float`, `custom`, or `display`,
+then configure with `with` and a list of `Modifier` values.
 -}
-textColumn :
-    { id : String
+type Column row
+    = Column (ColumnRecord row)
+
+
+type alias ColumnRecord row =
+    { id : ColumnId
     , header : String
-    , accessor : row -> String
+    , renderCell : Maybe (row -> String)
+    , sortFn : Maybe (row -> row -> Order)
+    , defaultSort : Maybe (row -> row -> Order)
+    , filterFn : Maybe (String -> row -> Bool)
+    , defaultFilter : Maybe (String -> row -> Bool)
+    , width : Maybe ColumnWidth
+    , minWidth : Maybe Int
+    , maxWidth : Maybe Int
+    , visible : Bool
+    , columnResizable : Bool
+    , initialSortDir : SortDirection
+    , pin : PinPosition
     }
-    -> AnyColumn row msg
-textColumn config =
-    AnyColumn
-        { id = ColumnId config.id
-        , header = TextHeader config.header
-        , renderCell = \row -> Html.text (config.accessor row)
+
+
+{-| An opaque modifier that transforms a column's configuration.
+Apply modifiers using `with`.
+-}
+type Modifier row
+    = Modifier (ColumnRecord row -> ColumnRecord row)
+
+
+-- CONSTRUCTORS
+
+
+{-| Create a text column with a string accessor.
+
+Provides default sort (string comparison) and default filter
+(case-insensitive substring match) that can be activated with
+the `sortable` and `filterable` modifiers.
+-}
+text : String -> String -> (row -> String) -> Column row
+text colId header accessor =
+    Column
+        { id = ColumnId colId
+        , header = header
+        , renderCell = Just accessor
         , sortFn = Nothing
+        , defaultSort = Just (\a b -> compare (accessor a) (accessor b))
         , filterFn = Nothing
+        , defaultFilter = Just (\query row -> String.contains (String.toLower query) (String.toLower (accessor row)))
         , width = Nothing
         , minWidth = Nothing
         , maxWidth = Nothing
         , visible = True
+        , columnResizable = False
+        , initialSortDir = Ascending
+        , pin = Unpinned
         }
 
 
-{-| Create a column with an integer accessor.
-The column renders its cell value as text via String.fromInt.
+{-| Create an integer column with an int accessor.
+
+Provides default sort (numeric comparison) and default filter
+(substring match on string representation).
 -}
-intColumn :
-    { id : String
-    , header : String
-    , accessor : row -> Int
-    }
-    -> AnyColumn row msg
-intColumn config =
-    AnyColumn
-        { id = ColumnId config.id
-        , header = TextHeader config.header
-        , renderCell = \row -> Html.text (String.fromInt (config.accessor row))
+int : String -> String -> (row -> Int) -> Column row
+int colId header accessor =
+    Column
+        { id = ColumnId colId
+        , header = header
+        , renderCell = Just (\row -> String.fromInt (accessor row))
         , sortFn = Nothing
+        , defaultSort = Just (\a b -> compare (accessor a) (accessor b))
         , filterFn = Nothing
+        , defaultFilter = Just (\query row -> String.contains query (String.fromInt (accessor row)))
         , width = Nothing
         , minWidth = Nothing
         , maxWidth = Nothing
         , visible = True
+        , columnResizable = False
+        , initialSortDir = Ascending
+        , pin = Unpinned
         }
 
 
-{-| Create a column with a float accessor.
-The column renders its cell value as text via String.fromFloat.
+{-| Create a float column with a float accessor.
+
+Provides default sort (numeric comparison) and default filter
+(substring match on string representation).
 -}
-floatColumn :
-    { id : String
-    , header : String
-    , accessor : row -> Float
-    }
-    -> AnyColumn row msg
-floatColumn config =
-    AnyColumn
-        { id = ColumnId config.id
-        , header = TextHeader config.header
-        , renderCell = \row -> Html.text (String.fromFloat (config.accessor row))
+float : String -> String -> (row -> Float) -> Column row
+float colId header accessor =
+    Column
+        { id = ColumnId colId
+        , header = header
+        , renderCell = Just (\row -> String.fromFloat (accessor row))
         , sortFn = Nothing
+        , defaultSort = Just (\a b -> compare (accessor a) (accessor b))
         , filterFn = Nothing
+        , defaultFilter = Just (\query row -> String.contains query (String.fromFloat (accessor row)))
         , width = Nothing
         , minWidth = Nothing
         , maxWidth = Nothing
         , visible = True
+        , columnResizable = False
+        , initialSortDir = Ascending
+        , pin = Unpinned
         }
 
 
-{-| Create a column with a custom accessor and renderer.
-The accessor extracts the cell value; the renderer produces Html.
-Optionally provide sort and filter functions over the cell type.
+{-| Create a custom column with explicit sort, filter, and render functions.
+
+Unlike text/int/float, custom columns have their sort and filter
+functions active immediately when provided -- no need for the
+`sortable`/`filterable` modifiers.
+
+    statusCol =
+        Column.custom
+            { id = "status"
+            , header = "Status"
+            , sort = Just (\a b -> compare (statusOrder a.status) (statusOrder b.status))
+            , filter = Just (\query row -> String.contains query (statusToString row.status))
+            , render = Just (\row -> statusToString row.status)
+            }
 -}
-customColumn :
+custom :
     { id : String
     , header : String
-    , accessor : row -> cell
-    , render : row -> cell -> Html.Html msg
-    , sort : Maybe (cell -> cell -> Order)
-    , filter : Maybe (String -> cell -> Bool)
+    , sort : Maybe (row -> row -> Order)
+    , filter : Maybe (String -> row -> Bool)
+    , render : Maybe (row -> String)
     }
-    -> AnyColumn row msg
-customColumn config =
-    AnyColumn
-        { id = ColumnId config.id
-        , header = TextHeader config.header
-        , renderCell = \row -> config.render row (config.accessor row)
-        , sortFn =
-            Maybe.map
-                (\cmp -> \a b -> cmp (config.accessor a) (config.accessor b))
-                config.sort
-        , filterFn =
-            Maybe.map
-                (\f -> \query row -> f query (config.accessor row))
-                config.filter
-        , width = Nothing
-        , minWidth = Nothing
-        , maxWidth = Nothing
-        , visible = True
-        }
-
-
-{-| Create a display-only column (no data model, cannot sort/filter).
-Used for action buttons, checkboxes, row expanders, etc.
--}
-displayColumn :
-    { id : String
-    , header : Header msg
-    , render : row -> Html.Html msg
-    }
-    -> AnyColumn row msg
-displayColumn config =
-    AnyColumn
+    -> Column row
+custom config =
+    Column
         { id = ColumnId config.id
         , header = config.header
         , renderCell = config.render
-        , sortFn = Nothing
-        , filterFn = Nothing
+        , sortFn = config.sort
+        , defaultSort = config.sort
+        , filterFn = config.filter
+        , defaultFilter = config.filter
         , width = Nothing
         , minWidth = Nothing
         , maxWidth = Nothing
         , visible = True
+        , columnResizable = False
+        , initialSortDir = Ascending
+        , pin = Unpinned
         }
 
 
-{-| Make a column sortable using default string comparison.
-For textColumn this compares the string values; for intColumn and
-floatColumn this falls back to string comparison of the rendered output.
-For type-aware sorting, use sortableWith.
+{-| Create a display-only column with no data binding.
+Cannot be sorted or filtered. Used for action buttons,
+checkboxes, row expanders, etc.
 -}
-sortable : AnyColumn row msg -> AnyColumn row msg
-sortable (AnyColumn col) =
-    AnyColumn col
+display : String -> String -> Column row
+display colId header =
+    Column
+        { id = ColumnId colId
+        , header = header
+        , renderCell = Nothing
+        , sortFn = Nothing
+        , defaultSort = Nothing
+        , filterFn = Nothing
+        , defaultFilter = Nothing
+        , width = Nothing
+        , minWidth = Nothing
+        , maxWidth = Nothing
+        , visible = True
+        , columnResizable = False
+        , initialSortDir = Ascending
+        , pin = Unpinned
+        }
+
+
+-- BUILDER
+
+
+{-| Apply a list of modifiers to a column. Modifiers are applied
+left-to-right, so later modifiers can override earlier ones.
+
+    nameCol =
+        Column.text "name" "Name" .name
+            |> Column.with [ Column.sortable, Column.filterable, Column.width (Column.Px 200) ]
+-}
+with : List (Modifier row) -> Column row -> Column row
+with modifiers (Column col) =
+    Column (List.foldl (\(Modifier fn) c -> fn c) col modifiers)
+
+
+-- MODIFIERS
+
+
+{-| Make a column sortable using its default comparison function.
+
+For text columns this is string comparison; for int/float it is
+numeric comparison. Has no effect on display columns or custom
+columns created without a sort function.
+-}
+sortable : Modifier row
+sortable =
+    Modifier (\col -> { col | sortFn = col.defaultSort })
 
 
 {-| Make a column sortable with a custom comparison function
 that operates on full rows.
 -}
-sortableWith : (row -> row -> Order) -> AnyColumn row msg -> AnyColumn row msg
-sortableWith cmp (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | sortFn = Just cmp }
+sortableBy : (row -> row -> Order) -> Modifier row
+sortableBy cmp =
+    Modifier (\col -> { col | sortFn = Just cmp })
 
 
-{-| Make a column filterable with a default substring match.
-The filter function checks whether the filter query is a substring of
-the rendered cell text. Since AnyColumn erases the cell type, this
-provides a basic filter that works with the rendered text output.
-For type-aware filtering, use filterableWith.
+{-| Make a column filterable using its default filter function.
+
+For text columns this is case-insensitive substring match.
+Has no effect on display columns or custom columns created
+without a filter function.
 -}
-filterable : AnyColumn row msg -> AnyColumn row msg
-filterable (AnyColumn col) =
-    AnyColumn col
+filterable : Modifier row
+filterable =
+    Modifier (\col -> { col | filterFn = col.defaultFilter })
 
 
 {-| Make a column filterable with a custom filter function.
-The function receives the filter query string and the full row.
+The function receives the filter query string and the full row,
+returning True if the row matches.
 -}
-filterableWith :
-    { filter : String -> row -> Bool
-    , placeholder : String
-    }
-    -> AnyColumn row msg
-    -> AnyColumn row msg
-filterableWith config (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | filterFn = Just config.filter }
+filterableBy : (String -> row -> Bool) -> Modifier row
+filterableBy fn =
+    Modifier (\col -> { col | filterFn = Just fn })
 
 
 {-| Set the width of a column. -}
-withWidth : ColumnWidth -> AnyColumn row msg -> AnyColumn row msg
-withWidth w (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | width = Just w }
+width : ColumnWidth -> Modifier row
+width w =
+    Modifier (\col -> { col | width = Just w })
 
 
-{-| Set the minimum width constraint for a column. -}
-withMinWidth : Int -> AnyColumn row msg -> AnyColumn row msg
-withMinWidth w (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | minWidth = Just w }
+{-| Set the minimum width constraint for a column in pixels. -}
+minWidth : Int -> Modifier row
+minWidth w =
+    Modifier (\col -> { col | minWidth = Just w })
 
 
-{-| Set the maximum width constraint for a column. -}
-withMaxWidth : Int -> AnyColumn row msg -> AnyColumn row msg
-withMaxWidth w (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | maxWidth = Just w }
+{-| Set the maximum width constraint for a column in pixels. -}
+maxWidth : Int -> Modifier row
+maxWidth w =
+    Modifier (\col -> { col | maxWidth = Just w })
 
 
 {-| Set a column as initially hidden. -}
-hidden : AnyColumn row msg -> AnyColumn row msg
-hidden (AnyColumn col) =
-    let
-        c = col
-    in
-    AnyColumn { c | visible = False }
+hidden : Modifier row
+hidden =
+    Modifier (\col -> { col | visible = False })
 
 
-{-| Get the column ID from an AnyColumn. -}
-columnId : AnyColumn row msg -> ColumnId
-columnId (AnyColumn col) =
+{-| Mark a column as resizable by the user. -}
+resizable : Modifier row
+resizable =
+    Modifier (\col -> { col | columnResizable = True })
+
+
+{-| Set the initial sort direction for this column. When the user
+first clicks to sort this column, it will start in the given direction
+instead of the default (Ascending).
+
+Useful for date columns that should default to newest-first:
+
+    dateCol =
+        Column.text "date" "Date" .date
+            |> Column.with [ Column.sortable, Column.initialSort Descending ]
+-}
+initialSort : SortDirection -> Modifier row
+initialSort dir =
+    Modifier (\col -> { col | initialSortDir = dir })
+
+
+{-| Pin a column to the left edge of the table. -}
+pinLeft : Modifier row
+pinLeft =
+    Modifier (\col -> { col | pin = PinLeft })
+
+
+{-| Pin a column to the right edge of the table. -}
+pinRight : Modifier row
+pinRight =
+    Modifier (\col -> { col | pin = PinRight })
+
+
+-- TRANSFORMATION
+
+
+{-| Transform a column to work with a different row type by providing
+a function to extract the original type from the new type.
+
+This is the single most useful advanced feature for column reuse.
+Define columns once for a base type, then adapt them for wrapper types:
+
+    userNameCol : Column User
+    userNameCol = Column.text "name" "Name" .name |> Column.with [ Column.sortable ]
+
+    entityNameCol : Column (Entity User)
+    entityNameCol = Column.contramap .data userNameCol
+-}
+contramap : (b -> a) -> Column a -> Column b
+contramap f (Column col) =
+    Column
+        { id = col.id
+        , header = col.header
+        , renderCell = Maybe.map (\render b -> render (f b)) col.renderCell
+        , sortFn = Maybe.map (\cmp b1 b2 -> cmp (f b1) (f b2)) col.sortFn
+        , defaultSort = Maybe.map (\cmp b1 b2 -> cmp (f b1) (f b2)) col.defaultSort
+        , filterFn = Maybe.map (\filt query b -> filt query (f b)) col.filterFn
+        , defaultFilter = Maybe.map (\filt query b -> filt query (f b)) col.defaultFilter
+        , width = col.width
+        , minWidth = col.minWidth
+        , maxWidth = col.maxWidth
+        , visible = col.visible
+        , columnResizable = col.columnResizable
+        , initialSortDir = col.initialSortDir
+        , pin = col.pin
+        }
+
+
+-- QUERIES
+
+
+{-| Get the column ID from a Column. -}
+columnId : Column row -> ColumnId
+columnId (Column col) =
     col.id
 
 
@@ -326,17 +468,50 @@ id s =
 
 
 {-| Check if a column is visible. -}
-isVisible : AnyColumn row msg -> Bool
-isVisible (AnyColumn col) =
+isVisible : Column row -> Bool
+isVisible (Column col) =
     col.visible
 
 
-{-| Extract the header text from a column, if it has a TextHeader. -}
-headerText : AnyColumn row msg -> String
-headerText (AnyColumn col) =
-    case col.header of
-        TextHeader s ->
-            s
+{-| Get the header text of a column. -}
+headerText : Column row -> String
+headerText (Column col) =
+    col.header
 
-        HtmlHeader _ ->
-            ""
+
+{-| Get the sort function, if the column is sortable. -}
+getSortFn : Column row -> Maybe (row -> row -> Order)
+getSortFn (Column col) =
+    col.sortFn
+
+
+{-| Get the filter function, if the column is filterable. -}
+getFilterFn : Column row -> Maybe (String -> row -> Bool)
+getFilterFn (Column col) =
+    col.filterFn
+
+
+{-| Get the text rendering function, if the column has one. -}
+getRenderCell : Column row -> Maybe (row -> String)
+getRenderCell (Column col) =
+    col.renderCell
+
+
+{-| Check if a column is resizable. -}
+isResizable : Column row -> Bool
+isResizable (Column col) =
+    col.columnResizable
+
+
+{-| Get the initial sort direction for a column. Defaults to Ascending
+for text/int/float columns unless overridden with `initialSort`.
+-}
+getInitialSortDir : Column row -> SortDirection
+getInitialSortDir (Column col) =
+    col.initialSortDir
+
+
+{-| Get the pin position of a column. -}
+pinPosition : Column row -> PinPosition
+pinPosition (Column col) =
+    col.pin

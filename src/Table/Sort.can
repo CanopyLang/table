@@ -7,6 +7,7 @@ module Table.Sort exposing
     , sortedColumns
     , applySort
     , toggleSort
+    , toggleSortWithDefault
     )
 
 
@@ -23,12 +24,12 @@ A maximum of 3 simultaneous sort columns is enforced.
 @docs sortDirection, isSorted, sortedColumns
 
 # Operations
-@docs applySort, toggleSort
+@docs applySort, toggleSort, toggleSortWithDefault
 -}
 
 
 import List
-import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
 
 
 {-| The sorting state: which columns are sorted and in which direction.
@@ -116,26 +117,45 @@ toggleSort colId state =
             { columns = withoutCol }
 
 
+{-| Toggle sort with a column-specific default direction.
+When cycling from Unsorted, uses the given default direction instead
+of always Ascending. For example, date columns can default to Descending.
+-}
+toggleSortWithDefault : SortDirection -> ColumnId -> SortState -> SortState
+toggleSortWithDefault defaultDir colId state =
+    let
+        currentDir =
+            sortDirection colId state
+
+        withoutCol =
+            List.filter (\( cid, _ ) -> not (columnIdEq cid colId)) state.columns
+    in
+    case currentDir of
+        Unsorted ->
+            { columns = List.take 3 (( colId, defaultDir ) :: withoutCol) }
+
+        Ascending ->
+            { columns = ( colId, Descending ) :: withoutCol }
+
+        Descending ->
+            { columns = withoutCol }
+
+
 {-| Apply sorting to a list of rows using the column definitions.
 Returns the sorted list. Each sort column is applied in priority order
 (primary sort first, then secondary for tie-breaking, etc.).
 -}
-applySort : List (AnyColumn row msg) -> SortState -> List row -> List row
+applySort : List (Column row) -> SortState -> List row -> List row
 applySort columns state rows =
     case state.columns of
         [] ->
             rows
 
         sortCols ->
-            List.sortWith (multiColumnCompare columns sortCols) rows
+            List.sortWith (compareByColumns columns sortCols) rows
 
 
-multiColumnCompare : List (AnyColumn row msg) -> List ( ColumnId, SortDirection ) -> row -> row -> Order
-multiColumnCompare columns sortCols a b =
-    compareByColumns columns sortCols a b
-
-
-compareByColumns : List (AnyColumn row msg) -> List ( ColumnId, SortDirection ) -> row -> row -> Order
+compareByColumns : List (Column row) -> List ( ColumnId, SortDirection ) -> row -> row -> Order
 compareByColumns columns sortCols a b =
     case sortCols of
         [] ->
@@ -154,7 +174,7 @@ compareByColumns columns sortCols a b =
                     result
 
 
-compareBySingleColumn : List (AnyColumn row msg) -> ColumnId -> SortDirection -> row -> row -> Order
+compareBySingleColumn : List (Column row) -> ColumnId -> SortDirection -> row -> row -> Order
 compareBySingleColumn columns colId dir a b =
     case findSortFn colId columns of
         Nothing ->
@@ -172,15 +192,15 @@ compareBySingleColumn columns colId dir a b =
                     EQ
 
 
-findSortFn : ColumnId -> List (AnyColumn row msg) -> Maybe (row -> row -> Order)
+findSortFn : ColumnId -> List (Column row) -> Maybe (row -> row -> Order)
 findSortFn targetId columns =
     case columns of
         [] ->
             Nothing
 
-        (AnyColumn col) :: rest ->
-            if columnIdEq col.id targetId then
-                col.sortFn
+        col :: rest ->
+            if columnIdEq (Table.Column.columnId col) targetId then
+                Table.Column.getSortFn col
             else
                 findSortFn targetId rest
 

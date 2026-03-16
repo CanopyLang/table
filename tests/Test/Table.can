@@ -5,10 +5,11 @@ import Basics exposing (..)
 import Dict
 import Expect
 import Html
+import Html.Attributes
 import Set
 import String
 import Table
-import Table.Column exposing (AnyColumn(..), ColumnId(..), ColumnWidth(..), Header(..), SortDirection(..))
+import Table.Column exposing (Column, ColumnId(..), ColumnWidth(..), SortDirection(..), PinPosition(..))
 import Table.Filter
 import Table.Pagination
 import Table.Selection exposing (SelectionMode(..))
@@ -58,60 +59,67 @@ people =
     [ alice, bob, charlie, diana, eve ]
 
 
-nameCol : AnyColumn Person msg
+nameCol : Column Person
 nameCol =
-    Table.Column.textColumn { id = "name", header = "Name", accessor = .name }
-        |> Table.Column.sortableWith (\a b -> compare a.name b.name)
-        |> Table.Column.filterableWith
-            { filter = \query row -> String.contains query row.name
-            , placeholder = "Filter name..."
-            }
+    Table.Column.text "name" "Name" .name
+        |> Table.Column.with
+            [ Table.Column.sortableBy (\a b -> compare a.name b.name)
+            , Table.Column.filterableBy (\query row -> String.contains query row.name)
+            ]
 
 
-ageCol : AnyColumn Person msg
+ageCol : Column Person
 ageCol =
-    Table.Column.intColumn { id = "age", header = "Age", accessor = .age }
-        |> Table.Column.sortableWith (\a b -> compare a.age b.age)
+    Table.Column.int "age" "Age" .age
+        |> Table.Column.with
+            [ Table.Column.sortableBy (\a b -> compare a.age b.age)
+            ]
 
 
 type Msg
     = TableMsg Table.Msg
 
 
-testConfig : Table.Config Person Msg
+testConfig : Table.Config Person
 testConfig =
     { columns = [ nameCol, ageCol ]
     , toId = .id
-    , toMsg = TableMsg
-    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
     , serverSide = False
     }
 
 
-serverSideConfig : Table.Config Person Msg
+serverSideConfig : Table.Config Person
 serverSideConfig =
     { columns = [ nameCol, ageCol ]
     , toId = .id
-    , toMsg = TableMsg
-    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
     , serverSide = True
     }
 
 
-hiddenAgeCol : AnyColumn Person msg
+hiddenAgeCol : Column Person
 hiddenAgeCol =
-    Table.Column.intColumn { id = "age", header = "Age", accessor = .age }
-        |> Table.Column.hidden
+    Table.Column.int "age" "Age" .age
+        |> Table.Column.with [ Table.Column.hidden ]
 
 
-configWithHidden : Table.Config Person Msg
+configWithHidden : Table.Config Person
 configWithHidden =
     { columns = [ nameCol, hiddenAgeCol ]
     , toId = .id
-    , toMsg = TableMsg
-    , pageSizeOptions = Table.Pagination.defaultPageSizeOptions
     , serverSide = False
     }
+
+
+{-| Helper to update state and discard OutMsg for convenience in tests. -}
+applyMsg : Table.Config Person -> Table.Msg -> List Person -> Table.State -> Table.State
+applyMsg config msg data state =
+    Tuple.first (Table.update config msg state data)
+
+
+{-| Helper to get just the OutMsg from an update. -}
+getOutMsg : Table.Config Person -> Table.Msg -> List Person -> Table.State -> Maybe (Table.OutMsg)
+getOutMsg config msg data state =
+    Tuple.second (Table.update config msg state data)
 
 
 tests : Test
@@ -119,6 +127,7 @@ tests =
     describe "Table"
         [ initTests
         , updateTests
+        , outMsgTests
         , processTests
         , accessorTests
         , resetTests
@@ -126,6 +135,21 @@ tests =
         , serverSideTests
         , hiddenColumnTests
         , emptyDataTests
+        , selectAllTests
+        , rangeSelectTests
+        , reorderColumnTests
+        , serverContextTests
+        , processWithoutPaginationTests
+        , simpleBuilderTests
+        , additionalOutMsgTests
+        , columnVisibilityTests
+        , toggleSelectRowTests
+        , initialSortDirTests
+        , convenienceTests
+        , toRowAttrsTests
+        , keyedTests
+        , pinnedColumnsTests
+        , reorderBoundsTests
         ]
 
 
@@ -174,129 +198,164 @@ initTests =
                 in
                 Table.Sort.sortDirection (ColumnId "name") (Table.sortState state)
                     |> Expect.equal Ascending
+        , test "setSelectionMode changes mode" <|
+            \() ->
+                let
+                    state = Table.init 10
+                        |> Table.setSelectionMode SingleSelect
+                        |> applyMsg testConfig (Table.selectRow "1") people
+                        |> applyMsg testConfig (Table.selectRow "2") people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 1
         ]
 
 
 updateTests : Test
 updateTests =
     describe "update"
-        [ test "SortBy toggles sort" <|
+        [ test "sortBy toggles sort" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
                     |> Table.sortState
                     |> Table.Sort.sortDirection (ColumnId "name")
                     |> Expect.equal Ascending
-        , test "SetColumnFilter sets filter and resets page" <|
+        , test "setColumnFilter sets filter and resets page" <|
             \() ->
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.GoToPage 3)
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                            |> applyMsg testConfig (Table.goToPage 3) people
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "alice") people
                 in
                 ( Table.Filter.columnFilter (ColumnId "name") (Table.filterState state)
                 , (Table.paginationState state).currentPage
                 )
                     |> Expect.equal ( "alice", 1 )
-        , test "SetGlobalSearch sets search and resets page" <|
+        , test "setGlobalSearch sets search and resets page" <|
             \() ->
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.GoToPage 3)
-                            |> Table.update (Table.SetGlobalSearch "hello")
+                            |> applyMsg testConfig (Table.goToPage 3) people
+                            |> applyMsg testConfig (Table.setGlobalSearch "hello") people
                 in
                 ( Table.Filter.globalSearch (Table.filterState state)
                 , (Table.paginationState state).currentPage
                 )
                     |> Expect.equal ( "hello", 1 )
-        , test "GoToPage sets current page" <|
+        , test "goToPage sets current page" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.GoToPage 5)
+                    |> applyMsg testConfig (Table.goToPage 5) people
                     |> Table.paginationState
                     |> .currentPage
                     |> Expect.equal 5
-        , test "SetPageSize changes page size and resets page" <|
+        , test "setPageSize changes page size and resets page" <|
             \() ->
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.GoToPage 3)
-                            |> Table.update (Table.SetPageSize 25)
+                            |> applyMsg testConfig (Table.goToPage 3) people
+                            |> applyMsg testConfig (Table.setPageSize 25) people
                 in
                 ( (Table.paginationState state).pageSize
                 , (Table.paginationState state).currentPage
                 )
                     |> Expect.equal ( 25, 1 )
-        , test "SelectRow selects a row" <|
+        , test "selectRow selects a row" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SelectRow "row1")
+                    |> applyMsg testConfig (Table.selectRow "row1") people
                     |> Table.selectionState
                     |> Table.Selection.isSelected "row1"
                     |> Expect.equal True
-        , test "DeselectRow deselects a row" <|
+        , test "deselectRow deselects a row" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SelectRow "row1")
-                    |> Table.update (Table.DeselectRow "row1")
+                    |> applyMsg testConfig (Table.selectRow "row1") people
+                    |> applyMsg testConfig (Table.deselectRow "row1") people
                     |> Table.selectionState
                     |> Table.Selection.isSelected "row1"
                     |> Expect.equal False
-        , test "DeselectAll clears selection" <|
+        , test "deselectAllMsg clears selection" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SelectRow "row1")
-                    |> Table.update (Table.DeselectAll)
+                    |> applyMsg testConfig (Table.selectRow "row1") people
+                    |> applyMsg testConfig Table.deselectAllMsg people
                     |> Table.selectionState
                     |> Table.Selection.isSomeSelected
                     |> Expect.equal False
-        , test "ToggleRowExpanded expands row" <|
+        , test "toggleRowExpanded expands row" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.ToggleRowExpanded "row1")
+                    |> applyMsg testConfig (Table.toggleRowExpanded "row1") people
                     |> Table.isExpanded "row1"
                     |> Expect.equal True
-        , test "ToggleRowExpanded collapses expanded row" <|
+        , test "toggleRowExpanded collapses expanded row" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.ToggleRowExpanded "row1")
-                    |> Table.update (Table.ToggleRowExpanded "row1")
+                    |> applyMsg testConfig (Table.toggleRowExpanded "row1") people
+                    |> applyMsg testConfig (Table.toggleRowExpanded "row1") people
                     |> Table.isExpanded "row1"
                     |> Expect.equal False
-        , test "ResizeColumn stores width" <|
+        , test "resizeColumn stores width" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.ResizeColumn (ColumnId "name") 200)
+                    |> applyMsg testConfig (Table.resizeColumn (ColumnId "name") 200) people
                     |> Table.columnWidths
                     |> Dict.get "name"
                     |> Expect.equal (Just 200)
-        , test "SelectAll is handled (no-op without row context)" <|
+        ]
+
+
+outMsgTests : Test
+outMsgTests =
+    describe "OutMsg"
+        [ test "sortBy produces SortChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.sortBy (ColumnId "name")) people (Table.init 10) of
+                    Just (Table.SortChanged _) -> Expect.pass
+                    _ -> Expect.fail "expected SortChanged"
+        , test "setColumnFilter produces FilterChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.setColumnFilter (ColumnId "name") "x") people (Table.init 10) of
+                    Just (Table.FilterChanged info) -> info.value |> Expect.equal "x"
+                    _ -> Expect.fail "expected FilterChanged"
+        , test "goToPage produces PageChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.goToPage 3) people (Table.init 10) of
+                    Just (Table.PageChanged page) -> page |> Expect.equal 3
+                    _ -> Expect.fail "expected PageChanged"
+        , test "setPageSize produces PageSizeChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.setPageSize 50) people (Table.init 10) of
+                    Just (Table.PageSizeChanged size) -> size |> Expect.equal 50
+                    _ -> Expect.fail "expected PageSizeChanged"
+        , test "selectRow produces SelectionChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.selectRow "1") people (Table.init 10) of
+                    Just (Table.SelectionChanged ids) -> Set.member "1" ids |> Expect.equal True
+                    _ -> Expect.fail "expected SelectionChanged"
+        , test "toggleRowExpanded produces RowExpanded" <|
+            \() ->
+                case getOutMsg testConfig (Table.toggleRowExpanded "1") people (Table.init 10) of
+                    Just (Table.RowExpanded rowId) -> rowId |> Expect.equal "1"
+                    _ -> Expect.fail "expected RowExpanded"
+        , test "toggleRowExpanded produces RowCollapsed" <|
             \() ->
                 let
-                    state = Table.init 10
-                        |> Table.update Table.SelectAll
+                    state = applyMsg testConfig (Table.toggleRowExpanded "1") people (Table.init 10)
                 in
-                Table.Selection.isSomeSelected (Table.selectionState state)
-                    |> Expect.equal False
-        , test "RangeSelect is handled" <|
+                case getOutMsg testConfig (Table.toggleRowExpanded "1") people state of
+                    Just (Table.RowCollapsed rowId) -> rowId |> Expect.equal "1"
+                    _ -> Expect.fail "expected RowCollapsed"
+        , test "resizeColumn produces ColumnResized" <|
             \() ->
-                let
-                    state = Table.init 10
-                        |> Table.update (Table.RangeSelect "row1")
-                in
-                Table.Selection.isSomeSelected (Table.selectionState state)
-                    |> Expect.equal False
-        , test "ReorderColumn is handled" <|
-            \() ->
-                let
-                    state = Table.init 10
-                        |> Table.update (Table.ReorderColumn (ColumnId "name") 0)
-                in
-                Table.columnOrder state
-                    |> Expect.equal []
+                case getOutMsg testConfig (Table.resizeColumn (ColumnId "name") 200) people (Table.init 10) of
+                    Just (Table.ColumnResized colId w) -> w |> Expect.equal 200
+                    _ -> Expect.fail "expected ColumnResized"
         ]
 
 
@@ -323,7 +382,7 @@ processTests =
             \() ->
                 let
                     state = Table.init 2
-                        |> Table.update (Table.GoToPage 2)
+                        |> applyMsg testConfig (Table.goToPage 2) people
                     viewData = Table.process testConfig state people
                 in
                 List.length viewData.rows
@@ -333,7 +392,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SortBy (ColumnId "name"))
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
 
                     viewData =
                         Table.process testConfig state people
@@ -345,8 +404,8 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SortBy (ColumnId "name"))
-                            |> Table.update (Table.SortBy (ColumnId "name"))
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
 
                     viewData =
                         Table.process testConfig state people
@@ -358,7 +417,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
 
                     viewData =
                         Table.process testConfig state people
@@ -370,7 +429,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SelectRow "1")
+                            |> applyMsg testConfig (Table.selectRow "1") people
 
                     viewData =
                         Table.process testConfig state people
@@ -382,7 +441,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.ToggleRowExpanded "2")
+                            |> applyMsg testConfig (Table.toggleRowExpanded "2") people
 
                     viewData =
                         Table.process testConfig state people
@@ -402,7 +461,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
 
                     viewData =
                         Table.process testConfig state people
@@ -422,11 +481,11 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SelectRow "1")
-                            |> Table.update (Table.SelectRow "2")
-                            |> Table.update (Table.SelectRow "3")
-                            |> Table.update (Table.SelectRow "4")
-                            |> Table.update (Table.SelectRow "5")
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                            |> applyMsg testConfig (Table.selectRow "2") people
+                            |> applyMsg testConfig (Table.selectRow "3") people
+                            |> applyMsg testConfig (Table.selectRow "4") people
+                            |> applyMsg testConfig (Table.selectRow "5") people
 
                     viewData =
                         Table.process testConfig state people
@@ -438,7 +497,7 @@ processTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SelectRow "1")
+                            |> applyMsg testConfig (Table.selectRow "1") people
 
                     viewData =
                         Table.process testConfig state people
@@ -511,8 +570,8 @@ resetTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
-                            |> Table.update (Table.GoToPage 3)
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "alice") people
+                            |> applyMsg testConfig (Table.goToPage 3) people
                             |> Table.resetFilters
                 in
                 ( Table.Filter.isFiltered (Table.filterState state)
@@ -522,7 +581,7 @@ resetTests =
         , test "resetSort clears sorting" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
                     |> Table.resetSort
                     |> Table.sortState
                     |> Table.Sort.isSorted
@@ -530,7 +589,7 @@ resetTests =
         , test "resetToFirstPage goes to page 1" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.GoToPage 5)
+                    |> applyMsg testConfig (Table.goToPage 5) people
                     |> Table.resetToFirstPage
                     |> Table.paginationState
                     |> .currentPage
@@ -538,7 +597,7 @@ resetTests =
         , test "resetAll clears sort" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SortBy (ColumnId "name"))
+                    |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
                     |> Table.resetAll 25
                     |> Table.sortState
                     |> Table.Sort.isSorted
@@ -546,7 +605,7 @@ resetTests =
         , test "resetAll clears filters" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                    |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "alice") people
                     |> Table.resetAll 25
                     |> Table.filterState
                     |> Table.Filter.isFiltered
@@ -554,7 +613,7 @@ resetTests =
         , test "resetAll clears selection" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.SelectRow "1")
+                    |> applyMsg testConfig (Table.selectRow "1") people
                     |> Table.resetAll 25
                     |> Table.selectionState
                     |> Table.Selection.isSomeSelected
@@ -562,7 +621,7 @@ resetTests =
         , test "resetAll clears expanded rows" <|
             \() ->
                 Table.init 10
-                    |> Table.update (Table.ToggleRowExpanded "1")
+                    |> applyMsg testConfig (Table.toggleRowExpanded "1") people
                     |> Table.resetAll 25
                     |> Table.expandedRows
                     |> Set.isEmpty
@@ -591,7 +650,7 @@ ariaTests =
             \() ->
                 let
                     state = Table.init 10
-                        |> Table.update (Table.SortBy (ColumnId "name"))
+                        |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
                     attrs = Table.ariaSortAttrs (ColumnId "name") state
                 in
                 List.length attrs
@@ -600,8 +659,8 @@ ariaTests =
             \() ->
                 let
                     state = Table.init 10
-                        |> Table.update (Table.SortBy (ColumnId "name"))
-                        |> Table.update (Table.SortBy (ColumnId "name"))
+                        |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                        |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
                     attrs = Table.ariaSortAttrs (ColumnId "name") state
                 in
                 List.length attrs
@@ -617,7 +676,7 @@ serverSideTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "alice")
+                            |> applyMsg serverSideConfig (Table.setColumnFilter (ColumnId "name") "alice") people
 
                     viewData =
                         Table.process serverSideConfig state people
@@ -629,8 +688,8 @@ serverSideTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SortBy (ColumnId "name"))
-                            |> Table.update (Table.SortBy (ColumnId "name"))
+                            |> applyMsg serverSideConfig (Table.sortBy (ColumnId "name")) people
+                            |> applyMsg serverSideConfig (Table.sortBy (ColumnId "name")) people
 
                     viewData =
                         Table.process serverSideConfig state people
@@ -652,7 +711,7 @@ serverSideTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SelectRow "1")
+                            |> applyMsg serverSideConfig (Table.selectRow "1") people
 
                     viewData =
                         Table.process serverSideConfig state people
@@ -722,8 +781,8 @@ emptyDataTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SortBy (ColumnId "age"))
-                            |> Table.update (Table.SetColumnFilter (ColumnId "name") "li")
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "age")) people
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
 
                     viewData =
                         Table.process testConfig state people
@@ -736,11 +795,715 @@ emptyDataTests =
                 let
                     state =
                         Table.init 10
-                            |> Table.update (Table.SetGlobalSearch "li")
+                            |> applyMsg testConfig (Table.setGlobalSearch "li") people
 
                     viewData =
                         Table.process testConfig state people
                 in
                 List.map (\r -> r.data.name) viewData.rows
                     |> Expect.equal [ "Alice", "Charlie" ]
+        ]
+
+
+selectAllTests : Test
+selectAllTests =
+    describe "SelectAll (fixed stub)"
+        [ test "selectAllMsg selects all visible rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig Table.selectAllMsg people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 5
+        , test "selectAllMsg selects only current page" <|
+            \() ->
+                let
+                    state =
+                        Table.init 2
+                            |> applyMsg testConfig Table.selectAllMsg people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 2
+        , test "selectAllMsg produces SelectionChanged" <|
+            \() ->
+                case getOutMsg testConfig Table.selectAllMsg people (Table.init 10) of
+                    Just (Table.SelectionChanged ids) -> Set.size ids |> Expect.equal 5
+                    _ -> Expect.fail "expected SelectionChanged"
+        , test "selectAllMsg with filter selects only filtered rows" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                            |> applyMsg testConfig Table.selectAllMsg people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 2
+        ]
+
+
+rangeSelectTests : Test
+rangeSelectTests =
+    describe "RangeSelect (fixed stub)"
+        [ test "rangeSelect selects range from last selected" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "2") people
+                            |> applyMsg testConfig (Table.rangeSelect "4") people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 3
+        , test "rangeSelect includes both endpoints" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "2") people
+                            |> applyMsg testConfig (Table.rangeSelect "4") people
+                in
+                ( Table.Selection.isSelected "2" (Table.selectionState state)
+                , Table.Selection.isSelected "4" (Table.selectionState state)
+                )
+                    |> Expect.equal ( True, True )
+        , test "rangeSelect falls back to single select when no last selected" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.rangeSelect "3") people
+                in
+                Table.Selection.selectedCount (Table.selectionState state)
+                    |> Expect.equal 1
+        , test "rangeSelect produces SelectionChanged" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "2") people
+                in
+                case getOutMsg testConfig (Table.rangeSelect "4") people state of
+                    Just (Table.SelectionChanged ids) -> Set.size ids |> Expect.equal 3
+                    _ -> Expect.fail "expected SelectionChanged"
+        ]
+
+
+reorderColumnTests : Test
+reorderColumnTests =
+    describe "ReorderColumn (fixed stub)"
+        [ test "reorderColumn moves column" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.reorderColumn (ColumnId "name") 1) people
+                in
+                Table.columnOrder state
+                    |> List.map (\(ColumnId s) -> s)
+                    |> Expect.equal [ "age", "name" ]
+        , test "reorderColumn produces ColumnReordered" <|
+            \() ->
+                case getOutMsg testConfig (Table.reorderColumn (ColumnId "name") 1) people (Table.init 10) of
+                    Just (Table.ColumnReordered colId idx) -> idx |> Expect.equal 1
+                    _ -> Expect.fail "expected ColumnReordered"
+        ]
+
+
+serverContextTests : Test
+serverContextTests =
+    describe "processServerSide"
+        [ test "uses server total for pagination info" <|
+            \() ->
+                let
+                    ctx = { totalRows = 1000, totalFilteredRows = 500 }
+                    viewData = Table.processServerSide testConfig (Table.init 10) ctx people
+                in
+                viewData.paginationInfo.totalRows
+                    |> Expect.equal 500
+        , test "returns all provided rows" <|
+            \() ->
+                let
+                    ctx = { totalRows = 1000, totalFilteredRows = 500 }
+                    viewData = Table.processServerSide testConfig (Table.init 10) ctx people
+                in
+                List.length viewData.rows
+                    |> Expect.equal 5
+        , test "annotates selection" <|
+            \() ->
+                let
+                    ctx = { totalRows = 1000, totalFilteredRows = 500 }
+                    state = applyMsg testConfig (Table.selectRow "1") people (Table.init 10)
+                    viewData = Table.processServerSide testConfig state ctx people
+                in
+                List.map .isSelected viewData.rows
+                    |> Expect.equal [ True, False, False, False, False ]
+        , test "annotates expansion" <|
+            \() ->
+                let
+                    ctx = { totalRows = 1000, totalFilteredRows = 500 }
+                    state = applyMsg testConfig (Table.toggleRowExpanded "2") people (Table.init 10)
+                    viewData = Table.processServerSide testConfig state ctx people
+                in
+                List.map .isExpanded viewData.rows
+                    |> Expect.equal [ False, True, False, False, False ]
+        , test "visible columns correct" <|
+            \() ->
+                let
+                    ctx = { totalRows = 100, totalFilteredRows = 50 }
+                    viewData = Table.processServerSide configWithHidden (Table.init 10) ctx people
+                in
+                List.length viewData.visibleColumns
+                    |> Expect.equal 1
+        , test "isAllSelected correct" <|
+            \() ->
+                let
+                    ctx = { totalRows = 100, totalFilteredRows = 50 }
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                            |> applyMsg testConfig (Table.selectRow "2") people
+                            |> applyMsg testConfig (Table.selectRow "3") people
+                            |> applyMsg testConfig (Table.selectRow "4") people
+                            |> applyMsg testConfig (Table.selectRow "5") people
+                    viewData = Table.processServerSide testConfig state ctx people
+                in
+                viewData.isAllSelected
+                    |> Expect.equal True
+        ]
+
+
+processWithoutPaginationTests : Test
+processWithoutPaginationTests =
+    describe "processWithoutPagination"
+        [ test "returns all rows ignoring page size" <|
+            \() ->
+                let
+                    state = Table.init 2
+                    rows = Table.processWithoutPagination testConfig state people
+                in
+                List.length rows
+                    |> Expect.equal 5
+        , test "applies sort" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                    rows = Table.processWithoutPagination testConfig state people
+                in
+                List.map (\r -> r.data.name) rows
+                    |> Expect.equal [ "Alice", "Bob", "Charlie", "Diana", "Eve" ]
+        , test "applies filter" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                    rows = Table.processWithoutPagination testConfig state people
+                in
+                List.length rows
+                    |> Expect.equal 2
+        , test "server-side skips filter and sort" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg serverSideConfig (Table.setColumnFilter (ColumnId "name") "li") people
+                            |> applyMsg serverSideConfig (Table.sortBy (ColumnId "name")) people
+                    rows = Table.processWithoutPagination serverSideConfig state people
+                in
+                List.length rows
+                    |> Expect.equal 5
+        ]
+
+
+simpleBuilderTests : Test
+simpleBuilderTests =
+    describe "simple builder"
+        [ test "static table renders without onMsg" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "interactive table renders with onMsg" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onMsg TableMsg
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "builder with all options" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onMsg TableMsg
+                            , Table.paginated 25
+                            , Table.selectable MultiSelect
+                            , Table.searchable
+                            , Table.expandable
+                            , Table.pageSizeOptions Table.Pagination.defaultPageSizeOptions
+                            ]
+                            (Table.init 25)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "builder with render overrides" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.renderTable (\a c -> Html.table a c)
+                            , Table.renderHeaderRow (\a c -> Html.tr a c)
+                            , Table.renderBody (\a c -> Html.tbody a c)
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "builder with server-side mode" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.serverSide
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "static table with custom cell renderer" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.renderCell (\rd col attrs ->
+                                case Table.Column.getRenderCell col of
+                                    Just render -> Html.td attrs [ Html.text (render rd.data) ]
+                                    Nothing -> Html.td attrs []
+                              )
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "static table with custom row renderer" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.renderRow (\rd attrs cells -> Html.tr attrs cells)
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "static table with custom header cell renderer" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.renderHeaderCell (\col sortInfo attrs ->
+                                Html.th attrs [ Html.text (Table.Column.headerText col) ]
+                              )
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "interactive table with custom renderers" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onMsg TableMsg
+                            , Table.renderRow (\rd attrs cells -> Html.tr attrs cells)
+                            , Table.renderCell (\rd col attrs -> Html.td attrs [])
+                            , Table.renderHeaderCell (\col sortInfo attrs -> Html.th attrs [])
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "empty data renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            ]
+                            (Table.init 10)
+                            []
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
+
+
+additionalOutMsgTests : Test
+additionalOutMsgTests =
+    describe "additional OutMsg tests"
+        [ test "deselectAllMsg produces SelectionChanged" <|
+            \() ->
+                let
+                    state = applyMsg testConfig (Table.selectRow "1") people (Table.init 10)
+                in
+                case getOutMsg testConfig Table.deselectAllMsg people state of
+                    Just (Table.SelectionChanged ids) -> Set.isEmpty ids |> Expect.equal True
+                    _ -> Expect.fail "expected SelectionChanged"
+        , test "setGlobalSearch produces FilterChanged with no column" <|
+            \() ->
+                case getOutMsg testConfig (Table.setGlobalSearch "test") people (Table.init 10) of
+                    Just (Table.FilterChanged info) -> info.column |> Expect.equal Nothing
+                    _ -> Expect.fail "expected FilterChanged"
+        , test "setColumnFilter produces FilterChanged with column" <|
+            \() ->
+                case getOutMsg testConfig (Table.setColumnFilter (ColumnId "name") "x") people (Table.init 10) of
+                    Just (Table.FilterChanged info) -> info.column |> Expect.equal (Just (ColumnId "name"))
+                    _ -> Expect.fail "expected FilterChanged"
+        ]
+
+
+columnVisibilityTests : Test
+columnVisibilityTests =
+    describe "column visibility toggle"
+        [ test "toggleColumnVisibility hides a column" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people
+                    |> Table.hiddenColumnIds
+                    |> Set.member "name"
+                    |> Expect.equal True
+        , test "toggleColumnVisibility shows a hidden column" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people
+                    |> applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people
+                    |> Table.hiddenColumnIds
+                    |> Set.member "name"
+                    |> Expect.equal False
+        , test "toggleColumnVisibility produces ColumnVisibilityChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people (Table.init 10) of
+                    Just (Table.ColumnVisibilityChanged colId visible) ->
+                        ( colId, visible ) |> Expect.equal ( ColumnId "name", False )
+                    _ -> Expect.fail "expected ColumnVisibilityChanged"
+        , test "showing column produces visible=True" <|
+            \() ->
+                let
+                    state = applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people (Table.init 10)
+                in
+                case getOutMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people state of
+                    Just (Table.ColumnVisibilityChanged colId visible) ->
+                        visible |> Expect.equal True
+                    _ -> Expect.fail "expected ColumnVisibilityChanged"
+        , test "hidden column excluded from visibleColumns in process" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people
+                    viewData = Table.process testConfig state people
+                in
+                List.length viewData.visibleColumns
+                    |> Expect.equal 1
+        , test "hiddenColumnIds starts empty" <|
+            \() ->
+                Table.init 10
+                    |> Table.hiddenColumnIds
+                    |> Set.isEmpty
+                    |> Expect.equal True
+        , test "resetAll clears hidden columns" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people
+                    |> Table.resetAll 10
+                    |> Table.hiddenColumnIds
+                    |> Set.isEmpty
+                    |> Expect.equal True
+        ]
+
+
+toggleSelectRowTests : Test
+toggleSelectRowTests =
+    describe "toggleSelectRow"
+        [ test "selects unselected row" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.toggleSelectRow "1") people
+                    |> Table.selectionState
+                    |> Table.Selection.isSelected "1"
+                    |> Expect.equal True
+        , test "deselects selected row" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.selectRow "1") people
+                    |> applyMsg testConfig (Table.toggleSelectRow "1") people
+                    |> Table.selectionState
+                    |> Table.Selection.isSelected "1"
+                    |> Expect.equal False
+        , test "produces SelectionChanged" <|
+            \() ->
+                case getOutMsg testConfig (Table.toggleSelectRow "1") people (Table.init 10) of
+                    Just (Table.SelectionChanged ids) -> Set.member "1" ids |> Expect.equal True
+                    _ -> Expect.fail "expected SelectionChanged"
+        ]
+
+
+initialSortDirTests : Test
+initialSortDirTests =
+    describe "initial sort direction per column"
+        [ test "column with Descending default sorts Descending on first click" <|
+            \() ->
+                let
+                    dateCol =
+                        Table.Column.text "date" "Date" .name
+                            |> Table.Column.with
+                                [ Table.Column.sortableBy (\a b -> compare a.name b.name)
+                                , Table.Column.initialSort Descending
+                                ]
+
+                    config =
+                        { columns = [ dateCol ]
+                        , toId = .id
+                        , serverSide = False
+                        }
+
+                    state =
+                        Table.init 10
+                            |> applyMsg config (Table.sortBy (ColumnId "date")) people
+                in
+                Table.Sort.sortDirection (ColumnId "date") (Table.sortState state)
+                    |> Expect.equal Descending
+        , test "column without initialSort still defaults to Ascending" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                    |> Table.sortState
+                    |> Table.Sort.sortDirection (ColumnId "name")
+                    |> Expect.equal Ascending
+        ]
+
+
+convenienceTests : Test
+convenienceTests =
+    describe "convenience functions"
+        [ test "selectedRows returns only selected" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                            |> applyMsg testConfig (Table.selectRow "3") people
+                    viewData = Table.process testConfig state people
+                in
+                List.length (Table.selectedRows viewData)
+                    |> Expect.equal 2
+        , test "selectedRows returns correct data" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.selectRow "1") people
+                    viewData = Table.process testConfig state people
+                in
+                List.map .id (Table.selectedRows viewData)
+                    |> Expect.equal [ "1" ]
+        , test "isSortedBy true when sorted" <|
+            \() ->
+                Table.init 10
+                    |> applyMsg testConfig (Table.sortBy (ColumnId "name")) people
+                    |> Table.isSortedBy (ColumnId "name")
+                    |> Expect.equal True
+        , test "isSortedBy false when not sorted" <|
+            \() ->
+                Table.init 10
+                    |> Table.isSortedBy (ColumnId "name")
+                    |> Expect.equal False
+        , test "visibleColumnCount counts visible" <|
+            \() ->
+                Table.visibleColumnCount testConfig (Table.init 10)
+                    |> Expect.equal 2
+        , test "visibleColumnCount with hidden" <|
+            \() ->
+                Table.visibleColumnCount configWithHidden (Table.init 10)
+                    |> Expect.equal 1
+        , test "visibleColumnCount with dynamic hidden" <|
+            \() ->
+                let
+                    state = applyMsg testConfig (Table.toggleColumnVisibility (ColumnId "name")) people (Table.init 10)
+                in
+                Table.visibleColumnCount testConfig state
+                    |> Expect.equal 1
+        ]
+
+
+toRowAttrsTests : Test
+toRowAttrsTests =
+    describe "toRowAttrs"
+        [ test "static table with toRowAttrs renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.toRowAttrs (\rd ->
+                                if rd.isSelected then
+                                    [ Html.Attributes.class "selected" ]
+                                else
+                                    []
+                              )
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "interactive table with toRowAttrs renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.onMsg TableMsg
+                            , Table.toRowAttrs (\rd ->
+                                [ Html.Attributes.class "row" ]
+                              )
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
+
+
+keyedTests : Test
+keyedTests =
+    describe "keyed rendering"
+        [ test "keyed static table renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.keyed
+                            ]
+                            (Table.init 10)
+                            people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "keyed with empty data renders" <|
+            \() ->
+                let
+                    html =
+                        Table.simple "test-table" .id
+                            [ Table.columns [ nameCol, ageCol ]
+                            , Table.keyed
+                            ]
+                            (Table.init 10)
+                            []
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
+
+
+pinnedColumnsTests : Test
+pinnedColumnsTests =
+    describe "pinned columns in ViewData"
+        [ test "no pinned columns by default" <|
+            \() ->
+                let
+                    viewData = Table.process testConfig (Table.init 10) people
+                in
+                ( viewData.pinnedLeftColumns, viewData.pinnedRightColumns )
+                    |> Expect.equal ( [], [] )
+        , test "pinLeft column appears in pinnedLeftColumns" <|
+            \() ->
+                let
+                    pinnedCol = Table.Column.text "id" "ID" .id
+                        |> Table.Column.with [ Table.Column.pinLeft ]
+                    config =
+                        { columns = [ pinnedCol, nameCol, ageCol ]
+                        , toId = .id
+                        , serverSide = False
+                        }
+                    viewData = Table.process config (Table.init 10) people
+                in
+                List.length viewData.pinnedLeftColumns
+                    |> Expect.equal 1
+        , test "pinRight column appears in pinnedRightColumns" <|
+            \() ->
+                let
+                    actCol = Table.Column.display "act" "Actions"
+                        |> Table.Column.with [ Table.Column.pinRight ]
+                    config =
+                        { columns = [ nameCol, ageCol, actCol ]
+                        , toId = .id
+                        , serverSide = False
+                        }
+                    viewData = Table.process config (Table.init 10) people
+                in
+                List.length viewData.pinnedRightColumns
+                    |> Expect.equal 1
+        ]
+
+
+reorderBoundsTests : Test
+reorderBoundsTests =
+    describe "reorderColumn bounds validation"
+        [ test "negative index clamps to 0" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.reorderColumn (ColumnId "age") -5) people
+                in
+                Table.columnOrder state
+                    |> List.map (\(ColumnId s) -> s)
+                    |> List.head
+                    |> Expect.equal (Just "age")
+        , test "excessive index clamps to end" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> applyMsg testConfig (Table.reorderColumn (ColumnId "name") 100) people
+                in
+                Table.columnOrder state
+                    |> List.map (\(ColumnId s) -> s)
+                    |> (\order -> List.drop (List.length order - 1) order |> List.head)
+                    |> Expect.equal (Just "name")
         ]

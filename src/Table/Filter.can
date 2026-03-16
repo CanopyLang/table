@@ -36,7 +36,7 @@ Column filters are AND-ed together; global search is OR-ed across columns.
 import Dict exposing (Dict)
 import List
 import String
-import Table.Column exposing (AnyColumn(..), ColumnId(..))
+import Table.Column exposing (Column, ColumnId(..))
 
 
 {-| The filter state: per-column filter values and a global search term. -}
@@ -85,31 +85,22 @@ An empty string removes the filter for that column.
 -}
 setColumnFilter : ColumnId -> String -> FilterState -> FilterState
 setColumnFilter (ColumnId colId) value state =
-    let
-        s = state
-    in
     if value == "" then
-        { s | columnFilters = Dict.remove colId state.columnFilters }
+        { state | columnFilters = Dict.remove colId state.columnFilters }
     else
-        { s | columnFilters = Dict.insert colId value state.columnFilters }
+        { state | columnFilters = Dict.insert colId value state.columnFilters }
 
 
 {-| Set the global search term. -}
 setGlobalSearch : String -> FilterState -> FilterState
 setGlobalSearch term state =
-    let
-        s = state
-    in
-    { s | globalSearch = term }
+    { state | globalSearch = term }
 
 
 {-| Remove the filter for a specific column. -}
 clearColumnFilter : ColumnId -> FilterState -> FilterState
 clearColumnFilter (ColumnId colId) state =
-    let
-        s = state
-    in
-    { s | columnFilters = Dict.remove colId state.columnFilters }
+    { state | columnFilters = Dict.remove colId state.columnFilters }
 
 
 {-| Remove all column filters and clear the global search. -}
@@ -124,7 +115,7 @@ Global search is OR-ed across all filterable columns (a row matches if
 any column matches the global search term).
 Both column filters and global search must pass for a row to be included.
 -}
-applyFilter : List (AnyColumn row msg) -> FilterState -> List row -> List row
+applyFilter : List (Column row) -> FilterState -> List row -> List row
 applyFilter columns state rows =
     if not (isFiltered state) then
         rows
@@ -132,13 +123,13 @@ applyFilter columns state rows =
         List.filter (rowMatchesFilters columns state) rows
 
 
-rowMatchesFilters : List (AnyColumn row msg) -> FilterState -> row -> Bool
+rowMatchesFilters : List (Column row) -> FilterState -> row -> Bool
 rowMatchesFilters columns state row =
     matchesColumnFilters columns state row
         && matchesGlobalSearch columns state row
 
 
-matchesColumnFilters : List (AnyColumn row msg) -> FilterState -> row -> Bool
+matchesColumnFilters : List (Column row) -> FilterState -> row -> Bool
 matchesColumnFilters columns state row =
     let
         filters =
@@ -152,7 +143,7 @@ matchesColumnFilters columns state row =
             List.all (\( colId, value ) -> matchesSingleColumnFilter columns (ColumnId colId) value row) filters
 
 
-matchesSingleColumnFilter : List (AnyColumn row msg) -> ColumnId -> String -> row -> Bool
+matchesSingleColumnFilter : List (Column row) -> ColumnId -> String -> row -> Bool
 matchesSingleColumnFilter columns targetId value row =
     case findFilterFn targetId columns of
         Nothing ->
@@ -162,23 +153,25 @@ matchesSingleColumnFilter columns targetId value row =
             filterFn value row
 
 
-findFilterFn : ColumnId -> List (AnyColumn row msg) -> Maybe (String -> row -> Bool)
-findFilterFn (ColumnId targetId) columns =
+findFilterFn : ColumnId -> List (Column row) -> Maybe (String -> row -> Bool)
+findFilterFn targetId columns =
     case columns of
         [] ->
             Nothing
 
-        (AnyColumn col) :: rest ->
-            let
-                (ColumnId colId) = col.id
-            in
-            if colId == targetId then
-                col.filterFn
+        col :: rest ->
+            if columnIdEq (Table.Column.columnId col) targetId then
+                Table.Column.getFilterFn col
             else
-                findFilterFn (ColumnId targetId) rest
+                findFilterFn targetId rest
 
 
-matchesGlobalSearch : List (AnyColumn row msg) -> FilterState -> row -> Bool
+columnIdEq : ColumnId -> ColumnId -> Bool
+columnIdEq (ColumnId a) (ColumnId b) =
+    a == b
+
+
+matchesGlobalSearch : List (Column row) -> FilterState -> row -> Bool
 matchesGlobalSearch columns state row =
     if state.globalSearch == "" then
         True
@@ -186,9 +179,9 @@ matchesGlobalSearch columns state row =
         List.any (\col -> columnMatchesGlobal col state.globalSearch row) columns
 
 
-columnMatchesGlobal : AnyColumn row msg -> String -> row -> Bool
-columnMatchesGlobal (AnyColumn col) term row =
-    case col.filterFn of
+columnMatchesGlobal : Column row -> String -> row -> Bool
+columnMatchesGlobal col term row =
+    case Table.Column.getFilterFn col of
         Nothing ->
             False
 

@@ -1,80 +1,153 @@
 module Table exposing
     ( State
     , Config
-    , Msg(..)
+    , Msg
+    , OutMsg(..)
     , ViewData
     , RowData
+    , ServerContext
     , init
     , initWithSort
+    , setSelectionMode
     , update
     , process
+    , processWithoutPagination
+    , processServerSide
     , sortState
     , filterState
     , paginationState
     , selectionState
     , isExpanded
     , expandedRows
+    , columnOrder
+    , columnWidths
+    , hiddenColumnIds
     , resetFilters
     , resetSort
     , resetToFirstPage
     , resetAll
-    , columnOrder
-    , columnWidths
+    , sortBy
+    , setColumnFilter
+    , setGlobalSearch
+    , goToPage
+    , setPageSize
+    , selectRow
+    , deselectRow
+    , selectAllMsg
+    , deselectAllMsg
+    , rangeSelect
+    , toggleRowExpanded
+    , reorderColumn
+    , resizeColumn
+    , toggleColumnVisibility
+    , toggleSelectRow
+    , SimpleAttribute
+    , simple
+    , columns
+    , toId
+    , onMsg
+    , paginated
+    , selectable
+    , searchable
+    , expandable
+    , serverSide
+    , pageSizeOptions
+    , toRowAttrs
+    , keyed
+    , renderTable
+    , renderHeaderRow
+    , renderHeaderCell
+    , renderBody
+    , renderRow
+    , renderCell
     , ariaSortAttrs
+    , selectedRows
+    , isSortedBy
+    , visibleColumnCount
     )
 
 
 {-| Headless data table with sorting, filtering, pagination, and row selection.
 
 This module provides the core TEA integration for data tables. It manages
-table state (sorting, filtering, pagination, selection, expansion) and
-provides a processing pipeline that transforms raw data into annotated
-rows ready for rendering.
+table state and provides a processing pipeline that transforms raw data
+into annotated rows ready for rendering.
+
+State is opaque and queried via accessor functions. Messages are opaque
+and constructed via smart constructors. The `update` function returns an
+`OutMsg` to communicate meaningful state changes back to the parent.
 
 The key principle (from elm-sortable-table): Config contains functions
 and must NOT be stored in Model. State contains only serializable data
 and belongs in Model.
 
 # Types
-@docs State, Config, Msg, ViewData, RowData
+@docs State, Config, Msg, OutMsg, ViewData, RowData, ServerContext
 
 # Initialization
-@docs init, initWithSort
+@docs init, initWithSort, setSelectionMode
 
 # Update
 @docs update
 
 # Processing
-@docs process
+@docs process, processWithoutPagination, processServerSide
 
 # State Accessors
 @docs sortState, filterState, paginationState, selectionState
-@docs isExpanded, expandedRows, columnOrder, columnWidths
+@docs isExpanded, expandedRows, columnOrder, columnWidths, hiddenColumnIds
 
 # Reset
 @docs resetFilters, resetSort, resetToFirstPage, resetAll
 
+# Message Constructors
+@docs sortBy, setColumnFilter, setGlobalSearch, goToPage, setPageSize
+@docs selectRow, deselectRow, selectAllMsg, deselectAllMsg, rangeSelect
+@docs toggleRowExpanded, reorderColumn, resizeColumn, toggleColumnVisibility
+@docs toggleSelectRow
+
+# Simple Builder
+@docs SimpleAttribute, simple
+@docs columns, toId, onMsg, paginated, selectable, searchable, expandable
+@docs serverSide, pageSizeOptions, toRowAttrs, keyed
+@docs renderTable, renderHeaderRow, renderHeaderCell, renderBody, renderRow, renderCell
+
 # Accessibility
 @docs ariaSortAttrs
+
+# Convenience
+@docs selectedRows, isSortedBy, visibleColumnCount
 -}
 
 
+import Array exposing (Array)
 import Dict exposing (Dict)
 import Html
 import Html.Attributes
+import Html.Events
+import Html.Keyed
 import List
 import Set exposing (Set)
-import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import String
+import Table.Column exposing (Column, ColumnId(..), ColumnWidth(..), SortDirection(..), PinPosition(..))
 import Table.Filter exposing (FilterState)
 import Table.Pagination exposing (PaginationInfo, PaginationState, PageSizeOption)
 import Table.Selection exposing (SelectionMode(..), SelectionState)
 import Table.Sort exposing (SortState)
+import Ui.Table
 
 
-{-| The full table state, stored in the user's Model.
-Contains only serializable data -- no functions.
+-- TYPES
+
+
+{-| Opaque table state. Store in your Model.
+Query with accessor functions like `sortState`, `filterState`, etc.
 -}
-type alias State =
+type State
+    = State InternalState
+
+
+type alias InternalState =
     { sort : SortState
     , filter : FilterState
     , pagination : PaginationState
@@ -82,39 +155,59 @@ type alias State =
     , colOrder : List ColumnId
     , colWidths : Dict String Int
     , expanded : Set String
+    , gridState : Ui.Table.State
+    , hiddenColumns : Set String
     }
 
 
-{-| Table configuration. Contains functions (column accessors, renderers,
+{-| Opaque messages produced by the table. Construct with smart
+constructors like `sortBy`, `selectRow`, etc.
+-}
+type Msg
+    = SortByMsg ColumnId
+    | SetColumnFilterMsg ColumnId String
+    | SetGlobalSearchMsg String
+    | GoToPageMsg Int
+    | SetPageSizeMsg Int
+    | SelectRowMsg String
+    | DeselectRowMsg String
+    | SelectAllMsg
+    | DeselectAllMsg
+    | RangeSelectMsg String
+    | ToggleRowExpandedMsg String
+    | ReorderColumnMsg ColumnId Int
+    | ResizeColumnMsg ColumnId Int
+    | ToggleColumnVisibilityMsg ColumnId
+    | ToggleSelectRowMsg String
+    | GridMsg Ui.Table.Msg
+
+
+{-| Meaningful events communicated to the parent after state changes.
+Pattern match on these in your update function to react to table events
+like sort changes, page navigation, or selection changes.
+-}
+type OutMsg
+    = SortChanged (List ( ColumnId, SortDirection ))
+    | FilterChanged { column : Maybe ColumnId, value : String }
+    | PageChanged Int
+    | PageSizeChanged Int
+    | SelectionChanged (Set String)
+    | RowExpanded String
+    | RowCollapsed String
+    | ColumnReordered ColumnId Int
+    | ColumnResized ColumnId Int
+    | ColumnVisibilityChanged ColumnId Bool
+
+
+{-| Table configuration. Contains functions (column accessors,
 comparators, filter functions), so it must NOT be stored in the Model.
 Create it as a top-level value or in the view function.
 -}
-type alias Config row msg =
-    { columns : List (AnyColumn row msg)
+type alias Config row =
+    { columns : List (Column row)
     , toId : row -> String
-    , toMsg : Msg -> msg
-    , pageSizeOptions : List PageSizeOption
     , serverSide : Bool
     }
-
-
-{-| Messages produced by the table. The user wraps these in their
-own message type via Config.toMsg.
--}
-type Msg
-    = SortBy ColumnId
-    | SetColumnFilter ColumnId String
-    | SetGlobalSearch String
-    | GoToPage Int
-    | SetPageSize Int
-    | SelectRow String
-    | DeselectRow String
-    | SelectAll
-    | DeselectAll
-    | RangeSelect String
-    | ToggleRowExpanded String
-    | ReorderColumn ColumnId Int
-    | ResizeColumn ColumnId Int
 
 
 {-| The processed table data, produced by applying sort/filter/pagination
@@ -126,6 +219,8 @@ type alias ViewData row =
     , visibleColumns : List ColumnId
     , isAllSelected : Bool
     , isSomeSelected : Bool
+    , pinnedLeftColumns : List ColumnId
+    , pinnedRightColumns : List ColumnId
     }
 
 
@@ -141,177 +236,471 @@ type alias RowData row =
     }
 
 
-{-| Initialize table state with default values and the given page size. -}
+{-| Server-side context for tables where the server handles
+sorting, filtering, and pagination. Provides total counts
+so the table can render correct pagination info.
+-}
+type alias ServerContext =
+    { totalRows : Int
+    , totalFilteredRows : Int
+    }
+
+
+-- INITIALIZATION
+
+
+{-| Initialize table state with the given page size.
+Defaults to MultiSelect selection mode.
+-}
 init : Int -> State
 init pageSize =
-    { sort = Table.Sort.initialSort
-    , filter = Table.Filter.initialFilter
-    , pagination = Table.Pagination.initialPagination pageSize
-    , selection = Table.Selection.initialSelection MultiSelect
-    , colOrder = []
-    , colWidths = Dict.empty
-    , expanded = Set.empty
-    }
+    let
+        dummyGridConfig =
+            { id = "", columns = [], rowCount = 0, label = "" }
+    in
+    State
+        { sort = Table.Sort.initialSort
+        , filter = Table.Filter.initialFilter
+        , pagination = Table.Pagination.initialPagination pageSize
+        , selection = Table.Selection.initialSelection MultiSelect
+        , colOrder = []
+        , colWidths = Dict.empty
+        , expanded = Set.empty
+        , gridState = Ui.Table.init dummyGridConfig
+        , hiddenColumns = Set.empty
+        }
 
 
 {-| Initialize table state with a default sort column and direction. -}
 initWithSort : Int -> ColumnId -> SortDirection -> State
 initWithSort pageSize colId dir =
     let
-        base = init pageSize
+        (State base) = init pageSize
     in
-    { base | sort = Table.Sort.initialSortBy colId dir }
+    State { base | sort = Table.Sort.initialSortBy colId dir }
 
 
-{-| Handle a table message. Updates the table state.
-In server-side mode, sorting/filtering/pagination messages update
-state but do not process data -- the user fetches new data from
-the server based on the updated state.
+{-| Change the selection mode. Clears any existing selection.
+Call this after `init` if you need SingleSelect or NoSelect.
 -}
-update : Msg -> State -> State
-update msg state =
+setSelectionMode : SelectionMode -> State -> State
+setSelectionMode mode (State s) =
+    State { s | selection = Table.Selection.initialSelection mode }
+
+
+-- MESSAGE CONSTRUCTORS
+
+
+{-| Create a message to sort by a column. Cycles through
+Unsorted -> Ascending -> Descending -> Unsorted.
+-}
+sortBy : ColumnId -> Msg
+sortBy =
+    SortByMsg
+
+
+{-| Create a message to set a column filter value. -}
+setColumnFilter : ColumnId -> String -> Msg
+setColumnFilter =
+    SetColumnFilterMsg
+
+
+{-| Create a message to set the global search term. -}
+setGlobalSearch : String -> Msg
+setGlobalSearch =
+    SetGlobalSearchMsg
+
+
+{-| Create a message to navigate to a specific page. -}
+goToPage : Int -> Msg
+goToPage =
+    GoToPageMsg
+
+
+{-| Create a message to change the page size. -}
+setPageSize : Int -> Msg
+setPageSize =
+    SetPageSizeMsg
+
+
+{-| Create a message to select a row by ID. -}
+selectRow : String -> Msg
+selectRow =
+    SelectRowMsg
+
+
+{-| Create a message to deselect a row by ID. -}
+deselectRow : String -> Msg
+deselectRow =
+    DeselectRowMsg
+
+
+{-| Create a message to select all visible rows. -}
+selectAllMsg : Msg
+selectAllMsg =
+    SelectAllMsg
+
+
+{-| Create a message to deselect all rows. -}
+deselectAllMsg : Msg
+deselectAllMsg =
+    DeselectAllMsg
+
+
+{-| Create a message to range-select from the last selected row
+to the given row ID (Shift+click).
+-}
+rangeSelect : String -> Msg
+rangeSelect =
+    RangeSelectMsg
+
+
+{-| Create a message to toggle the expanded state of a row. -}
+toggleRowExpanded : String -> Msg
+toggleRowExpanded =
+    ToggleRowExpandedMsg
+
+
+{-| Create a message to reorder a column to a new index. -}
+reorderColumn : ColumnId -> Int -> Msg
+reorderColumn =
+    ReorderColumnMsg
+
+
+{-| Create a message to resize a column to a new width. -}
+resizeColumn : ColumnId -> Int -> Msg
+resizeColumn =
+    ResizeColumnMsg
+
+
+{-| Create a message to toggle visibility of a column at runtime. -}
+toggleColumnVisibility : ColumnId -> Msg
+toggleColumnVisibility =
+    ToggleColumnVisibilityMsg
+
+
+{-| Create a message to toggle selection of a row (select if unselected,
+deselect if already selected).
+-}
+toggleSelectRow : String -> Msg
+toggleSelectRow =
+    ToggleSelectRowMsg
+
+
+-- UPDATE
+
+
+{-| Handle a table message. Returns the updated state and an optional
+OutMsg describing what changed. The Config and data list are needed
+so that SelectAll and RangeSelect can compute visible row IDs.
+-}
+update : Config row -> Msg -> State -> List row -> ( State, Maybe OutMsg )
+update config msg (State s) rows =
     case msg of
-        SortBy colId ->
+        SortByMsg colId ->
             let
-                s = state
+                defaultDir =
+                    findInitialSortDir colId config.columns
+
+                newSort =
+                    Table.Sort.toggleSortWithDefault defaultDir colId s.sort
             in
-            { s | sort = Table.Sort.toggleSort colId state.sort }
+            ( State { s | sort = newSort }
+            , Just (SortChanged (Table.Sort.sortedColumns newSort))
+            )
 
-        SetColumnFilter colId value ->
+        SetColumnFilterMsg colId value ->
             let
-                s = state
-                newFilter = Table.Filter.setColumnFilter colId value state.filter
+                newFilter = Table.Filter.setColumnFilter colId value s.filter
             in
-            { s | filter = newFilter, pagination = Table.Pagination.firstPage state.pagination }
+            ( State
+                { s
+                    | filter = newFilter
+                    , pagination = Table.Pagination.firstPage s.pagination
+                }
+            , Just (FilterChanged { column = Just colId, value = value })
+            )
 
-        SetGlobalSearch term ->
+        SetGlobalSearchMsg term ->
             let
-                s = state
-                newFilter = Table.Filter.setGlobalSearch term state.filter
+                newFilter = Table.Filter.setGlobalSearch term s.filter
             in
-            { s | filter = newFilter, pagination = Table.Pagination.firstPage state.pagination }
+            ( State
+                { s
+                    | filter = newFilter
+                    , pagination = Table.Pagination.firstPage s.pagination
+                }
+            , Just (FilterChanged { column = Nothing, value = term })
+            )
 
-        GoToPage page ->
+        GoToPageMsg page ->
             let
-                s = state
+                newPagination = Table.Pagination.goToPage page s.pagination
             in
-            { s | pagination = Table.Pagination.goToPage page state.pagination }
+            ( State { s | pagination = newPagination }
+            , Just (PageChanged newPagination.currentPage)
+            )
 
-        SetPageSize size ->
+        SetPageSizeMsg size ->
             let
-                s = state
+                newPagination = Table.Pagination.setPageSize size s.pagination
             in
-            { s | pagination = Table.Pagination.setPageSize size state.pagination }
+            ( State { s | pagination = newPagination }
+            , Just (PageSizeChanged newPagination.pageSize)
+            )
 
-        SelectRow rowId ->
+        SelectRowMsg rowId ->
             let
-                s = state
+                newSelection = Table.Selection.select rowId s.selection
             in
-            { s | selection = Table.Selection.select rowId state.selection }
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
 
-        DeselectRow rowId ->
+        DeselectRowMsg rowId ->
             let
-                s = state
+                newSelection = Table.Selection.deselect rowId s.selection
             in
-            { s | selection = Table.Selection.deselect rowId state.selection }
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
 
-        SelectAll ->
-            state
-
-        DeselectAll ->
+        SelectAllMsg ->
             let
-                s = state
+                visibleIds = computeVisibleIds config s rows
+                newSelection = Table.Selection.selectAll visibleIds s.selection
             in
-            { s | selection = Table.Selection.deselectAll state.selection }
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
 
-        RangeSelect rowId ->
-            state
-
-        ToggleRowExpanded rowId ->
+        DeselectAllMsg ->
             let
-                s = state
-                newExpanded =
-                    if Set.member rowId state.expanded then
-                        Set.remove rowId state.expanded
+                newSelection = Table.Selection.deselectAll s.selection
+            in
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
+
+        RangeSelectMsg rowId ->
+            let
+                visibleIds = computeVisibleIds config s rows
+                newSelection = Table.Selection.rangeSelect visibleIds rowId s.selection
+            in
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
+
+        ToggleRowExpandedMsg rowId ->
+            if Set.member rowId s.expanded then
+                ( State { s | expanded = Set.remove rowId s.expanded }
+                , Just (RowCollapsed rowId)
+                )
+            else
+                ( State { s | expanded = Set.insert rowId s.expanded }
+                , Just (RowExpanded rowId)
+                )
+
+        ReorderColumnMsg colId newIndex ->
+            let
+                currentOrder =
+                    if List.isEmpty s.colOrder then
+                        List.map Table.Column.columnId config.columns
                     else
-                        Set.insert rowId state.expanded
+                        s.colOrder
+
+                withoutCol =
+                    List.filter (\cid -> cid /= colId) currentOrder
+
+                clampedIndex =
+                    max 0 (min newIndex (List.length withoutCol))
+
+                newOrder =
+                    insertAt clampedIndex colId withoutCol
             in
-            { s | expanded = newExpanded }
+            ( State { s | colOrder = newOrder }
+            , Just (ColumnReordered colId newIndex)
+            )
 
-        ReorderColumn colId newIndex ->
-            state
+        ResizeColumnMsg (ColumnId colIdStr) w ->
+            ( State { s | colWidths = Dict.insert colIdStr w s.colWidths }
+            , Just (ColumnResized (ColumnId colIdStr) w)
+            )
 
-        ResizeColumn (ColumnId colId) width ->
+        ToggleColumnVisibilityMsg (ColumnId colIdStr) ->
             let
-                s = state
+                isCurrentlyHidden =
+                    Set.member colIdStr s.hiddenColumns
+
+                newHiddenColumns =
+                    if isCurrentlyHidden then
+                        Set.remove colIdStr s.hiddenColumns
+                    else
+                        Set.insert colIdStr s.hiddenColumns
+
+                nowVisible =
+                    isCurrentlyHidden
             in
-            { s | colWidths = Dict.insert colId width state.colWidths }
+            ( State { s | hiddenColumns = newHiddenColumns }
+            , Just (ColumnVisibilityChanged (ColumnId colIdStr) nowVisible)
+            )
+
+        ToggleSelectRowMsg rowId ->
+            let
+                newSelection = Table.Selection.toggle rowId s.selection
+            in
+            ( State { s | selection = newSelection }
+            , Just (SelectionChanged (Table.Selection.selectedIds newSelection))
+            )
+
+        GridMsg gridMsg ->
+            let
+                gridConfig = makeGridConfig config (List.length rows)
+
+                ( newGridState, gridOutMsg ) =
+                    Ui.Table.update gridConfig gridMsg s.gridState
+            in
+            handleGridOutMsg config s newGridState gridOutMsg rows
+
+
+{-| Translate Ui.Table OutMsg to our sort logic, or just update grid state. -}
+handleGridOutMsg : Config row -> InternalState -> Ui.Table.State -> Maybe Ui.Table.OutMsg -> List row -> ( State, Maybe OutMsg )
+handleGridOutMsg config s newGridState maybeOutMsg rows =
+    case maybeOutMsg of
+        Just (Ui.Table.SortChanged colIdStr _) ->
+            let
+                colId = ColumnId colIdStr
+
+                defaultDir =
+                    findInitialSortDir colId config.columns
+
+                newSort = Table.Sort.toggleSortWithDefault defaultDir colId s.sort
+            in
+            ( State { s | sort = newSort, gridState = newGridState }
+            , Just (SortChanged (Table.Sort.sortedColumns newSort))
+            )
+
+        Nothing ->
+            ( State { s | gridState = newGridState }
+            , Nothing
+            )
+
+
+-- PROCESSING
 
 
 {-| Process raw data through the table pipeline:
 filter -> sort -> paginate -> attach selection/expansion state.
+
 This is the core function that transforms raw data into ViewData
 for rendering. Call this in your view function.
 
 In server-side mode, filter/sort/paginate are skipped (the server
 already did that) and only annotation runs.
 -}
-process : Config row msg -> State -> List row -> ViewData row
-process config state rows =
+process : Config row -> State -> List row -> ViewData row
+process config (State s) rows =
     let
         filtered =
             if config.serverSide then
                 rows
             else
-                Table.Filter.applyFilter config.columns state.filter rows
+                Table.Filter.applyFilter config.columns s.filter rows
 
         sorted =
             if config.serverSide then
                 filtered
             else
-                Table.Sort.applySort config.columns state.sort filtered
+                Table.Sort.applySort config.columns s.sort filtered
 
         totalFiltered =
             List.length sorted
 
-        paginated =
+        paged =
             if config.serverSide then
                 sorted
             else
-                Table.Pagination.applyPagination state.pagination sorted
+                Table.Pagination.applyPagination s.pagination sorted
 
         info =
-            Table.Pagination.paginationInfo state.pagination totalFiltered
+            Table.Pagination.paginationInfo s.pagination totalFiltered
 
         allPageIds =
-            List.map config.toId paginated
+            List.map config.toId paged
 
         annotatedRows =
-            annotateRows config state paginated 0
+            annotateRows config (State s) paged 0 []
 
         visibleCols =
-            List.filterMap
-                (\col ->
-                    if Table.Column.isVisible col then
-                        Just (Table.Column.columnId col)
-                    else
-                        Nothing
-                )
-                config.columns
+            getVisibleColumnIds config s
     in
     { rows = annotatedRows
     , paginationInfo = info
     , visibleColumns = visibleCols
-    , isAllSelected = Table.Selection.isAllSelected allPageIds state.selection
-    , isSomeSelected = Table.Selection.isSomeSelected state.selection
+    , isAllSelected = Table.Selection.isAllSelected allPageIds s.selection
+    , isSomeSelected = Table.Selection.isSomeSelected s.selection
+    , pinnedLeftColumns = getPinnedColumns PinLeft config
+    , pinnedRightColumns = getPinnedColumns PinRight config
     }
 
 
-annotateRows : Config row msg -> State -> List row -> Int -> List (RowData row)
-annotateRows config state rows idx =
+{-| Process data without pagination. Used by Table.Virtual for
+virtual scrolling where all filtered+sorted rows are rendered
+via a virtual list.
+-}
+processWithoutPagination : Config row -> State -> List row -> List (RowData row)
+processWithoutPagination config (State s) rows =
+    let
+        filtered =
+            if config.serverSide then
+                rows
+            else
+                Table.Filter.applyFilter config.columns s.filter rows
+
+        sorted =
+            if config.serverSide then
+                filtered
+            else
+                Table.Sort.applySort config.columns s.sort filtered
+    in
+    annotateRows config (State s) sorted 0 []
+
+
+{-| Process server-side data with total counts from the server.
+Skips filter/sort/paginate (the server already did that) but
+provides correct pagination info from the server context.
+-}
+processServerSide : Config row -> State -> ServerContext -> List row -> ViewData row
+processServerSide config (State s) ctx rows =
+    let
+        annotatedRows =
+            annotateRows config (State s) rows 0 []
+
+        allPageIds =
+            List.map config.toId rows
+
+        info =
+            Table.Pagination.paginationInfo s.pagination ctx.totalFilteredRows
+
+        visibleCols =
+            getVisibleColumnIds config s
+    in
+    { rows = annotatedRows
+    , paginationInfo = info
+    , visibleColumns = visibleCols
+    , isAllSelected = Table.Selection.isAllSelected allPageIds s.selection
+    , isSomeSelected = Table.Selection.isSomeSelected s.selection
+    , pinnedLeftColumns = getPinnedColumns PinLeft config
+    , pinnedRightColumns = getPinnedColumns PinRight config
+    }
+
+
+{-| Tail-recursive row annotation using an accumulator. -}
+annotateRows : Config row -> State -> List row -> Int -> List (RowData row) -> List (RowData row)
+annotateRows config (State s) rows idx acc =
     case rows of
         [] ->
-            []
+            List.reverse acc
 
         row :: rest ->
             let
@@ -321,105 +710,750 @@ annotateRows config state rows idx =
                 annotated =
                     { data = row
                     , id = rowId
-                    , isSelected = Table.Selection.isSelected rowId state.selection
-                    , isExpanded = Set.member rowId state.expanded
+                    , isSelected = Table.Selection.isSelected rowId s.selection
+                    , isExpanded = Set.member rowId s.expanded
                     , index = idx
                     }
             in
-            annotated :: annotateRows config state rest (idx + 1)
+            annotateRows config (State s) rest (idx + 1) (annotated :: acc)
+
+
+-- STATE ACCESSORS
 
 
 {-| Get the current sort state. -}
 sortState : State -> SortState
-sortState state =
-    state.sort
+sortState (State s) =
+    s.sort
 
 
 {-| Get the current filter state. -}
 filterState : State -> FilterState
-filterState state =
-    state.filter
+filterState (State s) =
+    s.filter
 
 
 {-| Get the current pagination state. -}
 paginationState : State -> PaginationState
-paginationState state =
-    state.pagination
+paginationState (State s) =
+    s.pagination
 
 
 {-| Get the current selection state. -}
 selectionState : State -> SelectionState
-selectionState state =
-    state.selection
+selectionState (State s) =
+    s.selection
 
 
 {-| Check if a row is expanded by its ID. -}
 isExpanded : String -> State -> Bool
-isExpanded rowId state =
-    Set.member rowId state.expanded
+isExpanded rowId (State s) =
+    Set.member rowId s.expanded
 
 
 {-| Get the set of expanded row IDs. -}
 expandedRows : State -> Set String
-expandedRows state =
-    state.expanded
-
-
-{-| Reset all filters to empty and go to page 1. -}
-resetFilters : State -> State
-resetFilters state =
-    let
-        s = state
-    in
-    { s
-        | filter = Table.Filter.clearAllFilters state.filter
-        , pagination = Table.Pagination.firstPage state.pagination
-    }
-
-
-{-| Reset sorting to initial state (no sorting). -}
-resetSort : State -> State
-resetSort state =
-    let
-        s = state
-    in
-    { s | sort = Table.Sort.initialSort }
-
-
-{-| Reset pagination to the first page. -}
-resetToFirstPage : State -> State
-resetToFirstPage state =
-    let
-        s = state
-    in
-    { s | pagination = Table.Pagination.firstPage state.pagination }
-
-
-{-| Reset all state: sort, filter, pagination, selection, expansion. -}
-resetAll : Int -> State -> State
-resetAll pageSize state =
-    let
-        s = state
-    in
-    { s
-        | sort = Table.Sort.initialSort
-        , filter = Table.Filter.initialFilter
-        , pagination = Table.Pagination.initialPagination pageSize
-        , selection = Table.Selection.deselectAll state.selection
-        , expanded = Set.empty
-    }
+expandedRows (State s) =
+    s.expanded
 
 
 {-| Get the column order (list of column IDs). -}
 columnOrder : State -> List ColumnId
-columnOrder state =
-    state.colOrder
+columnOrder (State s) =
+    s.colOrder
 
 
 {-| Get column widths that have been resized. -}
 columnWidths : State -> Dict String Int
-columnWidths state =
-    state.colWidths
+columnWidths (State s) =
+    s.colWidths
+
+
+{-| Get the set of dynamically hidden column IDs. -}
+hiddenColumnIds : State -> Set String
+hiddenColumnIds (State s) =
+    s.hiddenColumns
+
+
+-- RESET
+
+
+{-| Reset all filters to empty and go to page 1. -}
+resetFilters : State -> State
+resetFilters (State s) =
+    State
+        { s
+            | filter = Table.Filter.clearAllFilters s.filter
+            , pagination = Table.Pagination.firstPage s.pagination
+        }
+
+
+{-| Reset sorting to initial state (no sorting). -}
+resetSort : State -> State
+resetSort (State s) =
+    State { s | sort = Table.Sort.initialSort }
+
+
+{-| Reset pagination to the first page. -}
+resetToFirstPage : State -> State
+resetToFirstPage (State s) =
+    State { s | pagination = Table.Pagination.firstPage s.pagination }
+
+
+{-| Reset all state: sort, filter, pagination, selection, expansion. -}
+resetAll : Int -> State -> State
+resetAll pageSize (State s) =
+    let
+        dummyGridConfig =
+            { id = "", columns = [], rowCount = 0, label = "" }
+    in
+    State
+        { s
+            | sort = Table.Sort.initialSort
+            , filter = Table.Filter.initialFilter
+            , pagination = Table.Pagination.initialPagination pageSize
+            , selection = Table.Selection.deselectAll s.selection
+            , expanded = Set.empty
+            , gridState = Ui.Table.init dummyGridConfig
+            , hiddenColumns = Set.empty
+        }
+
+
+-- CONVENIENCE FUNCTIONS
+
+
+{-| Get the list of selected rows from processed ViewData. -}
+selectedRows : ViewData row -> List (RowData row)
+selectedRows viewData =
+    List.filter .isSelected viewData.rows
+
+
+{-| Check if a column is currently sorted (in any direction). -}
+isSortedBy : ColumnId -> State -> Bool
+isSortedBy colId (State s) =
+    Table.Sort.sortDirection colId s.sort /= Unsorted
+
+
+{-| Get the count of visible columns, accounting for both static
+and dynamic visibility.
+-}
+visibleColumnCount : Config row -> State -> Int
+visibleColumnCount config (State s) =
+    List.length (getVisibleColumnIds config s)
+
+
+-- SIMPLE BUILDER API
+
+
+{-| Opaque attribute for configuring the simple table builder. -}
+type SimpleAttribute row msg
+    = SimpleAttribute (TableBuilder row msg -> TableBuilder row msg)
+
+
+type alias TableBuilder row msg =
+    { tableId : String
+    , builderColumns : List (Column row)
+    , builderToId : row -> String
+    , builderToMsg : Maybe (Msg -> msg)
+    , builderPageSize : Maybe Int
+    , builderSelectionMode : Maybe SelectionMode
+    , builderSearchable : Bool
+    , builderExpandable : Bool
+    , builderServerSide : Bool
+    , builderPageSizeOptions : List PageSizeOption
+    , builderToRowAttrs : Maybe (RowData row -> List (Html.Attribute msg))
+    , builderKeyed : Bool
+    , builderRenderTable : Maybe (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    , builderRenderHeaderRow : Maybe (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    , builderRenderHeaderCell : Maybe (Column row -> { sortDirection : SortDirection } -> List (Html.Attribute msg) -> Html.Html msg)
+    , builderRenderBody : Maybe (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    , builderRenderRow : Maybe (RowData row -> List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    , builderRenderCell : Maybe (RowData row -> Column row -> List (Html.Attribute msg) -> Html.Html msg)
+    }
+
+
+{-| Render a data table with sensible defaults.
+
+The `toId` function is a required positional argument to prevent
+silent breakage when row IDs default to empty strings (which would
+break selection, expansion, and keyed rendering).
+
+    Table.simple "users" .id
+        [ Table.columns [ nameCol, ageCol ]
+        , Table.onMsg TableMsg
+        , Table.paginated 25
+        , Table.selectable MultiSelect
+        ]
+        model.tableState
+        model.users
+
+When `onMsg` is provided, the table is interactive with ARIA grid
+roles and keyboard navigation. Without `onMsg`, a static HTML table
+is rendered.
+-}
+simple : String -> (row -> String) -> List (SimpleAttribute row msg) -> State -> List row -> Html.Html msg
+simple tableId toIdFn attrs (State s) rows =
+    let
+        defaultBuilder =
+            { tableId = tableId
+            , builderColumns = []
+            , builderToId = toIdFn
+            , builderToMsg = Nothing
+            , builderPageSize = Nothing
+            , builderSelectionMode = Nothing
+            , builderSearchable = False
+            , builderExpandable = False
+            , builderServerSide = False
+            , builderPageSizeOptions = Table.Pagination.defaultPageSizeOptions
+            , builderToRowAttrs = Nothing
+            , builderKeyed = False
+            , builderRenderTable = Nothing
+            , builderRenderHeaderRow = Nothing
+            , builderRenderHeaderCell = Nothing
+            , builderRenderBody = Nothing
+            , builderRenderRow = Nothing
+            , builderRenderCell = Nothing
+            }
+
+        builder =
+            List.foldl (\(SimpleAttribute fn) b -> fn b) defaultBuilder attrs
+
+        config =
+            { columns = builder.builderColumns
+            , toId = builder.builderToId
+            , serverSide = builder.builderServerSide
+            }
+
+        viewData =
+            process config (State s) rows
+
+        visibleCols =
+            List.filter (\col -> isColumnVisible col s) builder.builderColumns
+
+        rowArray =
+            Array.fromList viewData.rows
+
+        colArray =
+            Array.fromList visibleCols
+
+        totalRowCount =
+            viewData.paginationInfo.totalRows
+
+        tableRenderer =
+            Maybe.withDefault (\a c -> Html.table a c) builder.builderRenderTable
+
+        headerRowRenderer =
+            Maybe.withDefault (\a c -> Html.tr a c) builder.builderRenderHeaderRow
+
+        bodyRenderer =
+            Maybe.withDefault (\a c -> Html.tbody a c) builder.builderRenderBody
+    in
+    case builder.builderToMsg of
+        Just toMsg ->
+            renderInteractiveTable builder config viewData toMsg (State s) rowArray colArray totalRowCount tableRenderer headerRowRenderer bodyRenderer
+
+        Nothing ->
+            renderStaticTable builder config viewData (State s) rowArray colArray totalRowCount tableRenderer headerRowRenderer bodyRenderer
+
+
+renderInteractiveTable :
+    TableBuilder row msg
+    -> Config row
+    -> ViewData row
+    -> (Msg -> msg)
+    -> State
+    -> Array (RowData row)
+    -> Array (Column row)
+    -> Int
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> Html.Html msg
+renderInteractiveTable builder config viewData toMsg (State s) rowArray colArray totalRowCount tableRenderer headerRowRenderer bodyRenderer =
+    let
+        uiColumns =
+            List.filterMap
+                (\col ->
+                    if isColumnVisible col s then
+                        Just
+                            { id = Table.Column.columnIdToString (Table.Column.columnId col)
+                            , label = Table.Column.headerText col
+                            , sortable = Table.Column.getSortFn col /= Nothing
+                            }
+                    else
+                        Nothing
+                )
+                builder.builderColumns
+
+        uiTableConfig =
+            { id = builder.tableId
+            , columns = uiColumns
+            , rowCount = List.length viewData.rows
+            , label = builder.tableId
+            }
+
+        headerCellRenderer =
+            makeHeaderCellRenderer builder s colArray toMsg
+
+        rowRenderer =
+            makeRowRenderer builder rowArray toMsg
+
+        cellRenderer =
+            makeCellRenderer builder rowArray colArray toMsg
+
+        uiViewConfig =
+            { toMsg = \uiMsg -> toMsg (GridMsg uiMsg)
+            , table = tableRenderer
+            , headerRow = headerRowRenderer
+            , headerCell = headerCellRenderer
+            , body = bodyRenderer
+            , row = rowRenderer
+            , cell = cellRenderer
+            }
+    in
+    Ui.Table.view uiTableConfig uiViewConfig s.gridState
+
+
+makeHeaderCellRenderer :
+    TableBuilder row msg
+    -> InternalState
+    -> Array (Column row)
+    -> (Msg -> msg)
+    -> Ui.Table.Column
+    -> { sortDirection : Ui.Table.SortDirection }
+    -> List (Html.Attribute msg)
+    -> Html.Html msg
+makeHeaderCellRenderer builder s colArray toMsg uiCol _ attrs =
+    let
+        colId = Table.Column.id uiCol.id
+        ourDir = Table.Sort.sortDirection colId s.sort
+
+        sortClickAttr =
+            [ Html.Events.onClick (toMsg (SortByMsg colId)) ]
+
+        allAttrs =
+            attrs ++ sortClickAttr
+    in
+    case builder.builderRenderHeaderCell of
+        Just userRenderer ->
+            case findColumnInArray uiCol.id colArray of
+                Just ourCol ->
+                    userRenderer ourCol { sortDirection = ourDir } allAttrs
+
+                Nothing ->
+                    Html.th allAttrs [ Html.text uiCol.label ]
+
+        Nothing ->
+            Html.th allAttrs [ Html.text uiCol.label ]
+
+
+makeRowRenderer :
+    TableBuilder row msg
+    -> Array (RowData row)
+    -> (Msg -> msg)
+    -> Int
+    -> List (Html.Attribute msg)
+    -> List (Html.Html msg)
+    -> Html.Html msg
+makeRowRenderer builder rowArray toMsg rowIdx ariaAttrs cells =
+    let
+        userRowAttrs =
+            case builder.builderToRowAttrs of
+                Just toAttrs ->
+                    case Array.get rowIdx rowArray of
+                        Just rd -> toAttrs rd
+                        Nothing -> []
+
+                Nothing ->
+                    []
+
+        selectionAttrs =
+            case Array.get rowIdx rowArray of
+                Just rd ->
+                    if rd.isSelected then
+                        [ Html.Attributes.attribute "aria-selected" "true" ]
+                    else
+                        [ Html.Attributes.attribute "aria-selected" "false" ]
+
+                Nothing ->
+                    []
+
+        allAttrs =
+            ariaAttrs ++ selectionAttrs ++ userRowAttrs
+    in
+    case builder.builderRenderRow of
+        Just userRenderer ->
+            case Array.get rowIdx rowArray of
+                Just rd ->
+                    userRenderer rd allAttrs cells
+
+                Nothing ->
+                    Html.tr allAttrs cells
+
+        Nothing ->
+            Html.tr allAttrs cells
+
+
+makeCellRenderer :
+    TableBuilder row msg
+    -> Array (RowData row)
+    -> Array (Column row)
+    -> (Msg -> msg)
+    -> Int
+    -> Int
+    -> List (Html.Attribute msg)
+    -> Html.Html msg
+makeCellRenderer builder rowArray colArray toMsg rowIdx colIdx attrs =
+    case builder.builderRenderCell of
+        Just userRenderer ->
+            case ( Array.get rowIdx rowArray, Array.get colIdx colArray ) of
+                ( Just rd, Just col ) ->
+                    userRenderer rd col attrs
+
+                _ ->
+                    Html.td attrs []
+
+        Nothing ->
+            case ( Array.get rowIdx rowArray, Array.get colIdx colArray ) of
+                ( Just rd, Just col ) ->
+                    case Table.Column.getRenderCell col of
+                        Just render ->
+                            Html.td attrs [ Html.text (render rd.data) ]
+
+                        Nothing ->
+                            Html.td attrs []
+
+                _ ->
+                    Html.td attrs []
+
+
+renderStaticTable :
+    TableBuilder row msg
+    -> Config row
+    -> ViewData row
+    -> State
+    -> Array (RowData row)
+    -> Array (Column row)
+    -> Int
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> Html.Html msg
+renderStaticTable builder config viewData (State s) rowArray colArray totalRowCount tableRenderer headerRowRenderer bodyRenderer =
+    let
+        visibleCols =
+            List.filter (\col -> isColumnVisible col s) builder.builderColumns
+
+        visibleColCount =
+            List.length visibleCols
+
+        tableAttrs =
+            [ Html.Attributes.attribute "role" "grid"
+            , Html.Attributes.attribute "aria-label" builder.tableId
+            , Html.Attributes.id builder.tableId
+            , Html.Attributes.attribute "aria-rowcount" (String.fromInt totalRowCount)
+            , Html.Attributes.attribute "aria-colcount" (String.fromInt visibleColCount)
+            ]
+
+        multiSelectAttr =
+            case builder.builderSelectionMode of
+                Just MultiSelect ->
+                    [ Html.Attributes.attribute "aria-multiselectable" "true" ]
+
+                _ ->
+                    []
+
+        headerCells =
+            List.map
+                (\col ->
+                    let
+                        colId = Table.Column.columnId col
+                        sortDir = Table.Sort.sortDirection colId s.sort
+
+                        ariaSortValue =
+                            case sortDir of
+                                Ascending -> "ascending"
+                                Descending -> "descending"
+                                Unsorted -> "none"
+
+                        cellAttrs =
+                            [ Html.Attributes.attribute "role" "columnheader"
+                            , Html.Attributes.attribute "aria-sort" ariaSortValue
+                            ]
+                    in
+                    case builder.builderRenderHeaderCell of
+                        Just userRenderer ->
+                            userRenderer col { sortDirection = sortDir } cellAttrs
+
+                        Nothing ->
+                            Html.th cellAttrs [ Html.text (Table.Column.headerText col) ]
+                )
+                visibleCols
+
+        headerRowAttrs =
+            [ Html.Attributes.attribute "role" "row" ]
+
+        renderedHeader =
+            headerRowRenderer headerRowAttrs headerCells
+
+        bodyContent =
+            if builder.builderKeyed then
+                []
+            else
+                List.map
+                    (\rowIdx -> renderStaticRow builder s rowArray colArray visibleCols rowIdx)
+                    (List.range 0 (List.length viewData.rows - 1))
+
+        renderedBody =
+            if builder.builderKeyed then
+                renderKeyedBody builder s rowArray colArray visibleCols viewData bodyRenderer
+            else
+                bodyRenderer [] bodyContent
+    in
+    tableRenderer (tableAttrs ++ multiSelectAttr) [ renderedHeader, renderedBody ]
+
+
+renderStaticRow :
+    TableBuilder row msg
+    -> InternalState
+    -> Array (RowData row)
+    -> Array (Column row)
+    -> List (Column row)
+    -> Int
+    -> Html.Html msg
+renderStaticRow builder s rowArray colArray visibleCols rowIdx =
+    let
+        selectionAttrs =
+            case Array.get rowIdx rowArray of
+                Just rd ->
+                    if rd.isSelected then
+                        [ Html.Attributes.attribute "aria-selected" "true" ]
+                    else
+                        [ Html.Attributes.attribute "aria-selected" "false" ]
+
+                Nothing ->
+                    []
+
+        userRowAttrs =
+            case builder.builderToRowAttrs of
+                Just toAttrs ->
+                    case Array.get rowIdx rowArray of
+                        Just rd -> toAttrs rd
+                        Nothing -> []
+
+                Nothing ->
+                    []
+
+        rowAttrs =
+            [ Html.Attributes.attribute "role" "row"
+            , Html.Attributes.attribute "aria-rowindex" (String.fromInt (rowIdx + 1))
+            ]
+            ++ selectionAttrs
+            ++ userRowAttrs
+
+        cells =
+            List.indexedMap
+                (\colIdx _ ->
+                    let
+                        cellAttrs =
+                            [ Html.Attributes.attribute "role" "gridcell"
+                            , Html.Attributes.tabindex -1
+                            ]
+                    in
+                    case builder.builderRenderCell of
+                        Just userRenderer ->
+                            case ( Array.get rowIdx rowArray, Array.get colIdx colArray ) of
+                                ( Just rd, Just col ) ->
+                                    userRenderer rd col cellAttrs
+
+                                _ ->
+                                    Html.td cellAttrs []
+
+                        Nothing ->
+                            case ( Array.get rowIdx rowArray, Array.get colIdx colArray ) of
+                                ( Just rd, Just col ) ->
+                                    case Table.Column.getRenderCell col of
+                                        Just render ->
+                                            Html.td cellAttrs [ Html.text (render rd.data) ]
+
+                                        Nothing ->
+                                            Html.td cellAttrs []
+
+                                _ ->
+                                    Html.td cellAttrs []
+                )
+                visibleCols
+    in
+    case builder.builderRenderRow of
+        Just userRenderer ->
+            case Array.get rowIdx rowArray of
+                Just rd ->
+                    userRenderer rd rowAttrs cells
+
+                Nothing ->
+                    Html.tr rowAttrs cells
+
+        Nothing ->
+            Html.tr rowAttrs cells
+
+
+renderKeyedBody :
+    TableBuilder row msg
+    -> InternalState
+    -> Array (RowData row)
+    -> Array (Column row)
+    -> List (Column row)
+    -> ViewData row
+    -> (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg)
+    -> Html.Html msg
+renderKeyedBody builder s rowArray colArray visibleCols viewData _ =
+    let
+        keyedRows =
+            List.map
+                (\rowIdx ->
+                    let
+                        key =
+                            case Array.get rowIdx rowArray of
+                                Just rd -> rd.id
+                                Nothing -> String.fromInt rowIdx
+                    in
+                    ( key, renderStaticRow builder s rowArray colArray visibleCols rowIdx )
+                )
+                (List.range 0 (List.length viewData.rows - 1))
+    in
+    Html.Keyed.node "tbody" [] keyedRows
+
+
+-- SIMPLE ATTRIBUTE CONSTRUCTORS
+
+
+{-| Set the columns for the table. -}
+columns : List (Column row) -> SimpleAttribute row msg
+columns cols =
+    SimpleAttribute (\b -> { b | builderColumns = cols })
+
+
+{-| Set the row ID accessor function.
+
+Note: when using the `simple` builder, the `toId` function is already
+a positional argument. This attribute is kept for backwards compatibility
+and will override the positional argument if both are provided.
+-}
+toId : (row -> String) -> SimpleAttribute row msg
+toId fn =
+    SimpleAttribute (\b -> { b | builderToId = fn })
+
+
+{-| Set the message wrapper to enable interactive behavior. -}
+onMsg : (Msg -> msg) -> SimpleAttribute row msg
+onMsg fn =
+    SimpleAttribute (\b -> { b | builderToMsg = Just fn })
+
+
+{-| Enable pagination with the given page size. -}
+paginated : Int -> SimpleAttribute row msg
+paginated size =
+    SimpleAttribute (\b -> { b | builderPageSize = Just size })
+
+
+{-| Set the selection mode (SingleSelect, MultiSelect, or NoSelect). -}
+selectable : SelectionMode -> SimpleAttribute row msg
+selectable mode =
+    SimpleAttribute (\b -> { b | builderSelectionMode = Just mode })
+
+
+{-| Enable global search across all filterable columns. -}
+searchable : SimpleAttribute row msg
+searchable =
+    SimpleAttribute (\b -> { b | builderSearchable = True })
+
+
+{-| Enable row expansion. -}
+expandable : SimpleAttribute row msg
+expandable =
+    SimpleAttribute (\b -> { b | builderExpandable = True })
+
+
+{-| Enable server-side mode (skip client-side filter/sort/paginate). -}
+serverSide : SimpleAttribute row msg
+serverSide =
+    SimpleAttribute (\b -> { b | builderServerSide = True })
+
+
+{-| Set the available page size options. -}
+pageSizeOptions : List PageSizeOption -> SimpleAttribute row msg
+pageSizeOptions opts =
+    SimpleAttribute (\b -> { b | builderPageSizeOptions = opts })
+
+
+{-| Set a callback that provides additional HTML attributes per row.
+The function receives the RowData and returns a list of attributes
+that will be merged with ARIA attributes.
+
+    Table.toRowAttrs (\rd ->
+        if rd.isSelected then
+            [ Html.Attributes.class "selected-row" ]
+        else
+            []
+    )
+-}
+toRowAttrs : (RowData row -> List (Html.Attribute msg)) -> SimpleAttribute row msg
+toRowAttrs fn =
+    SimpleAttribute (\b -> { b | builderToRowAttrs = Just fn })
+
+
+{-| Enable keyed rendering for the table body. When enabled, each row
+is keyed by its row ID, allowing the virtual DOM to efficiently reorder
+row nodes during sorting instead of rebuilding them.
+-}
+keyed : SimpleAttribute row msg
+keyed =
+    SimpleAttribute (\b -> { b | builderKeyed = True })
+
+
+{-| Override the table element renderer. -}
+renderTable : (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderTable fn =
+    SimpleAttribute (\b -> { b | builderRenderTable = Just fn })
+
+
+{-| Override the header row renderer. -}
+renderHeaderRow : (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderHeaderRow fn =
+    SimpleAttribute (\b -> { b | builderRenderHeaderRow = Just fn })
+
+
+{-| Override the header cell renderer. Receives the Column, current
+sort direction, and ARIA attributes to spread.
+-}
+renderHeaderCell : (Column row -> { sortDirection : SortDirection } -> List (Html.Attribute msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderHeaderCell fn =
+    SimpleAttribute (\b -> { b | builderRenderHeaderCell = Just fn })
+
+
+{-| Override the body element renderer. -}
+renderBody : (List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderBody fn =
+    SimpleAttribute (\b -> { b | builderRenderBody = Just fn })
+
+
+{-| Override the row renderer. Receives the RowData (with selection
+and expansion state), ARIA attributes, and rendered cells.
+-}
+renderRow : (RowData row -> List (Html.Attribute msg) -> List (Html.Html msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderRow fn =
+    SimpleAttribute (\b -> { b | builderRenderRow = Just fn })
+
+
+{-| Override the cell renderer. Receives the RowData, Column,
+and ARIA attributes.
+-}
+renderCell : (RowData row -> Column row -> List (Html.Attribute msg) -> Html.Html msg) -> SimpleAttribute row msg
+renderCell fn =
+    SimpleAttribute (\b -> { b | builderRenderCell = Just fn })
+
+
+-- ACCESSIBILITY
 
 
 {-| Generate ARIA attributes for a sortable column header.
@@ -427,8 +1461,8 @@ Returns aria-sort attribute with the appropriate value based on
 the current sort direction of the column.
 -}
 ariaSortAttrs : ColumnId -> State -> List (Html.Attribute msg)
-ariaSortAttrs colId state =
-    case Table.Sort.sortDirection colId state.sort of
+ariaSortAttrs colId (State s) =
+    case Table.Sort.sortDirection colId s.sort of
         Unsorted ->
             [ Html.Attributes.attribute "aria-sort" "none" ]
 
@@ -437,3 +1471,115 @@ ariaSortAttrs colId state =
 
         Descending ->
             [ Html.Attributes.attribute "aria-sort" "descending" ]
+
+
+-- INTERNAL HELPERS
+
+
+computeVisibleIds : Config row -> InternalState -> List row -> List String
+computeVisibleIds config s rows =
+    if config.serverSide then
+        List.map config.toId rows
+    else
+        let
+            filtered =
+                Table.Filter.applyFilter config.columns s.filter rows
+
+            sorted =
+                Table.Sort.applySort config.columns s.sort filtered
+
+            paged =
+                Table.Pagination.applyPagination s.pagination sorted
+        in
+        List.map config.toId paged
+
+
+makeGridConfig : Config row -> Int -> Ui.Table.Config
+makeGridConfig config rowCount =
+    { id = "table"
+    , columns =
+        List.filterMap
+            (\col ->
+                if Table.Column.isVisible col then
+                    Just
+                        { id = Table.Column.columnIdToString (Table.Column.columnId col)
+                        , label = Table.Column.headerText col
+                        , sortable = Table.Column.getSortFn col /= Nothing
+                        }
+                else
+                    Nothing
+            )
+            config.columns
+    , rowCount = rowCount
+    , label = "table"
+    }
+
+
+insertAt : Int -> a -> List a -> List a
+insertAt idx item list =
+    List.take idx list ++ [ item ] ++ List.drop idx list
+
+
+findColumnInArray : String -> Array (Column row) -> Maybe (Column row)
+findColumnInArray targetId arr =
+    findColumnInArrayHelper targetId arr 0
+
+
+findColumnInArrayHelper : String -> Array (Column row) -> Int -> Maybe (Column row)
+findColumnInArrayHelper targetId arr idx =
+    case Array.get idx arr of
+        Nothing ->
+            Nothing
+
+        Just col ->
+            if Table.Column.columnIdToString (Table.Column.columnId col) == targetId then
+                Just col
+            else
+                findColumnInArrayHelper targetId arr (idx + 1)
+
+
+{-| Check if a column is visible considering both static and dynamic visibility. -}
+isColumnVisible : Column row -> InternalState -> Bool
+isColumnVisible col s =
+    Table.Column.isVisible col
+        && not (Set.member (Table.Column.columnIdToString (Table.Column.columnId col)) s.hiddenColumns)
+
+
+{-| Get visible column IDs accounting for both static and dynamic visibility. -}
+getVisibleColumnIds : Config row -> InternalState -> List ColumnId
+getVisibleColumnIds config s =
+    List.filterMap
+        (\col ->
+            if isColumnVisible col s then
+                Just (Table.Column.columnId col)
+            else
+                Nothing
+        )
+        config.columns
+
+
+{-| Find the initial sort direction for a column from the config. -}
+findInitialSortDir : ColumnId -> List (Column row) -> SortDirection
+findInitialSortDir targetId cols =
+    case cols of
+        [] ->
+            Ascending
+
+        col :: rest ->
+            if Table.Column.columnId col == targetId then
+                Table.Column.getInitialSortDir col
+            else
+                findInitialSortDir targetId rest
+
+
+{-| Get pinned column IDs for a given position. -}
+getPinnedColumns : PinPosition -> Config row -> List ColumnId
+getPinnedColumns position config =
+    List.filterMap
+        (\col ->
+            if Table.Column.pinPosition col == position then
+                Just (Table.Column.columnId col)
+            else
+                Nothing
+        )
+        config.columns

@@ -4,9 +4,8 @@ module Test.Filter exposing (main, tests)
 import Basics exposing (..)
 import Dict
 import Expect
-import Html
 import String
-import Table.Column exposing (AnyColumn(..), ColumnId(..), SortDirection(..))
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
 import Table.Filter
 import Test exposing (..)
 
@@ -127,7 +126,7 @@ queryTests =
                 Table.Filter.initialFilter
                     |> Table.Filter.setColumnFilter (ColumnId "name") "a"
                     |> Table.Filter.activeFilters
-                    |> List.map (\( ColumnId id, _ ) -> id)
+                    |> List.map (\( ColumnId colId, _ ) -> colId)
                     |> Expect.equal [ "name" ]
         , test "activeFilters returns values" <|
             \() ->
@@ -139,34 +138,15 @@ queryTests =
         ]
 
 
-mkFilterCol : String -> AnyColumn String msg
+mkFilterCol : String -> Column String
 mkFilterCol colName =
-    AnyColumn
-        { id = ColumnId colName
-        , header = Table.Column.TextHeader colName
-        , renderCell = \v -> Html.text v
-        , sortFn = Nothing
-        , filterFn = Just (\query row -> String.contains query row)
-        , width = Nothing
-        , minWidth = Nothing
-        , maxWidth = Nothing
-        , visible = True
-        }
+    Table.Column.text colName colName identity
+        |> Table.Column.with [ Table.Column.filterable ]
 
 
-mkNoFilterCol : String -> AnyColumn String msg
+mkNoFilterCol : String -> Column String
 mkNoFilterCol colName =
-    AnyColumn
-        { id = ColumnId colName
-        , header = Table.Column.TextHeader colName
-        , renderCell = \v -> Html.text v
-        , sortFn = Nothing
-        , filterFn = Nothing
-        , width = Nothing
-        , minWidth = Nothing
-        , maxWidth = Nothing
-        , visible = True
-        }
+    Table.Column.text colName colName identity
 
 
 applyFilterTests : Test

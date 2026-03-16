@@ -131,10 +131,7 @@ deselect rowId state =
             state
 
         _ ->
-            let
-                s = state
-            in
-            { s | selected = Set.remove rowId state.selected }
+            { state | selected = Set.remove rowId state.selected }
 
 
 {-| Toggle the selection of a row by ID. -}
@@ -164,19 +161,13 @@ selectAll allIds state =
                     select first state
 
         MultiSelect ->
-            let
-                s = state
-            in
-            { s | selected = Set.fromList allIds }
+            { state | selected = Set.fromList allIds }
 
 
 {-| Deselect all rows. -}
 deselectAll : SelectionState -> SelectionState
 deselectAll state =
-    let
-        s = state
-    in
-    { s | selected = Set.empty, lastSelected = Nothing }
+    { state | selected = Set.empty, lastSelected = Nothing }
 
 
 {-| Range select: select all rows between the last selected row
@@ -202,10 +193,8 @@ rangeSelect allIds targetId state =
                     let
                         rangeIds =
                             extractRange allIds lastId targetId
-
-                        s = state
                     in
-                    { s
+                    { state
                         | selected = Set.union state.selected (Set.fromList rangeIds)
                         , lastSelected = Just targetId
                     }

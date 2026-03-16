@@ -1,0 +1,266 @@
+module Test.Virtual exposing (main, tests)
+
+
+import Basics exposing (..)
+import Array
+import Expect
+import Html
+import Html.Attributes
+import String
+import Table
+import Table.Column exposing (Column, ColumnId(..), SortDirection(..))
+import Table.Virtual
+import VirtualList
+import Test exposing (..)
+
+
+type TestMsg
+    = ScrollMsg VirtualList.ScrollEvent
+    | TableMsg Table.Msg
+
+
+main : Test
+main =
+    tests
+
+
+type alias Person =
+    { id : String
+    , name : String
+    , age : Int
+    }
+
+
+people : List Person
+people =
+    [ { id = "1", name = "Alice", age = 30 }
+    , { id = "2", name = "Bob", age = 25 }
+    , { id = "3", name = "Charlie", age = 35 }
+    , { id = "4", name = "Diana", age = 28 }
+    , { id = "5", name = "Eve", age = 32 }
+    ]
+
+
+nameCol : Column Person
+nameCol =
+    Table.Column.text "name" "Name" .name
+        |> Table.Column.with
+            [ Table.Column.sortableBy (\a b -> compare a.name b.name)
+            , Table.Column.filterableBy (\query row -> String.contains query row.name)
+            ]
+
+
+ageCol : Column Person
+ageCol =
+    Table.Column.int "age" "Age" .age
+        |> Table.Column.with [ Table.Column.sortable ]
+
+
+tableConfig : Table.Config Person
+tableConfig =
+    { columns = [ nameCol, ageCol ]
+    , toId = .id
+    , serverSide = False
+    }
+
+
+tests : Test
+tests =
+    describe "Table.Virtual"
+        [ processWithoutPaginationTests
+        , configTests
+        , viewTests
+        ]
+
+
+processWithoutPaginationTests : Test
+processWithoutPaginationTests =
+    describe "processWithoutPagination"
+        [ test "returns all rows without pagination" <|
+            \() ->
+                let
+                    state = Table.init 2
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.length rows
+                    |> Expect.equal 5
+        , test "applies sorting" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> (\s -> Tuple.first (Table.update tableConfig (Table.sortBy (ColumnId "name")) s people))
+
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.map (\r -> r.data.name) rows
+                    |> Expect.equal [ "Alice", "Bob", "Charlie", "Diana", "Eve" ]
+        , test "applies filtering" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> (\s -> Tuple.first (Table.update tableConfig (Table.setColumnFilter (ColumnId "name") "li") s people))
+
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.map (\r -> r.data.name) rows
+                    |> Expect.equal [ "Alice", "Charlie" ]
+        , test "annotates row indices" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.map .index rows
+                    |> Expect.equal [ 0, 1, 2, 3, 4 ]
+        , test "annotates selection state" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> (\s -> Tuple.first (Table.update tableConfig (Table.selectRow "2") s people))
+
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.map .isSelected rows
+                    |> Expect.equal [ False, True, False, False, False ]
+        , test "annotates expansion state" <|
+            \() ->
+                let
+                    state =
+                        Table.init 10
+                            |> (\s -> Tuple.first (Table.update tableConfig (Table.toggleRowExpanded "3") s people))
+
+                    rows = Table.processWithoutPagination tableConfig state people
+                in
+                List.map .isExpanded rows
+                    |> Expect.equal [ False, False, True, False, False ]
+        , test "empty data returns empty" <|
+            \() ->
+                let
+                    state = Table.init 10
+                    rows = Table.processWithoutPagination tableConfig state []
+                in
+                List.length rows
+                    |> Expect.equal 0
+        ]
+
+
+configTests : Test
+configTests =
+    describe "Virtual config"
+        [ test "Config type has correct fields" <|
+            \() ->
+                let
+                    cfg =
+                        { columns = [ nameCol, ageCol ]
+                        , toId = .id
+                        , itemHeight = 40.0
+                        , containerHeight = 400.0
+                        , overscan = 5
+                        , onScroll = ScrollMsg
+                        , toMsg = TableMsg
+                        , renderRow = \_ attrs cells -> Html.tr attrs cells
+                        , renderCell = \_ _ attrs -> Html.td attrs []
+                        , serverSide = False
+                        }
+                in
+                cfg.itemHeight
+                    |> Expect.equal 40.0
+        ]
+
+
+viewTests : Test
+viewTests =
+    describe "view rendering"
+        [ test "view renders non-empty result" <|
+            \() ->
+                let
+                    cfg =
+                        { columns = [ nameCol, ageCol ]
+                        , toId = .id
+                        , itemHeight = 40.0
+                        , containerHeight = 200.0
+                        , overscan = 2
+                        , onScroll = ScrollMsg
+                        , toMsg = TableMsg
+                        , renderRow = \_ attrs cells -> Html.tr attrs cells
+                        , renderCell = \rd col attrs ->
+                            case Table.Column.getRenderCell col of
+                                Just render -> Html.td attrs [ Html.text (render rd.data) ]
+                                Nothing -> Html.td attrs []
+                        , serverSide = False
+                        }
+
+                    html = Table.Virtual.view cfg (Table.init 10) VirtualList.init people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "viewKeyed renders non-empty result" <|
+            \() ->
+                let
+                    cfg =
+                        { columns = [ nameCol, ageCol ]
+                        , toId = .id
+                        , itemHeight = 40.0
+                        , containerHeight = 200.0
+                        , overscan = 2
+                        , onScroll = ScrollMsg
+                        , toMsg = TableMsg
+                        , renderRow = \_ attrs cells -> Html.tr attrs cells
+                        , renderCell = \rd col attrs ->
+                            case Table.Column.getRenderCell col of
+                                Just render -> Html.td attrs [ Html.text (render rd.data) ]
+                                Nothing -> Html.td attrs []
+                        , serverSide = False
+                        }
+
+                    html = Table.Virtual.viewKeyed cfg (Table.init 10) VirtualList.init people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "view with empty data" <|
+            \() ->
+                let
+                    cfg =
+                        { columns = [ nameCol, ageCol ]
+                        , toId = .id
+                        , itemHeight = 40.0
+                        , containerHeight = 200.0
+                        , overscan = 2
+                        , onScroll = ScrollMsg
+                        , toMsg = TableMsg
+                        , renderRow = \_ attrs cells -> Html.tr attrs cells
+                        , renderCell = \_ _ attrs -> Html.td attrs []
+                        , serverSide = False
+                        }
+
+                    html = Table.Virtual.view cfg (Table.init 10) VirtualList.init []
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        , test "view with hidden column" <|
+            \() ->
+                let
+                    hiddenCol = Table.Column.int "hidden" "Hidden" .age
+                        |> Table.Column.with [ Table.Column.hidden ]
+
+                    cfg =
+                        { columns = [ nameCol, hiddenCol ]
+                        , toId = .id
+                        , itemHeight = 40.0
+                        , containerHeight = 200.0
+                        , overscan = 2
+                        , onScroll = ScrollMsg
+                        , toMsg = TableMsg
+                        , renderRow = \_ attrs cells -> Html.tr attrs cells
+                        , renderCell = \_ _ attrs -> Html.td attrs []
+                        , serverSide = False
+                        }
+
+                    html = Table.Virtual.view cfg (Table.init 10) VirtualList.init people
+                in
+                html /= Html.text ""
+                    |> Expect.equal True
+        ]
