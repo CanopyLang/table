@@ -78,13 +78,15 @@ themeTests =
             \() ->
                 let
                     theme = Table.Styled.defaultTheme
+
+                    allNonEmpty =
+                        String.length theme.borderColor > 0
+                            && String.length theme.headerBg > 0
+                            && String.length theme.fontSize > 0
+                            && String.length theme.fontFamily > 0
                 in
-                ( String.length theme.borderColor > 0
-                , String.length theme.headerBg > 0
-                , String.length theme.fontSize > 0
-                , String.length theme.fontFamily > 0
-                )
-                    |> Expect.equal ( True, True, True, True )
+                allNonEmpty
+                    |> Expect.equal True
         ]
 
 
